@@ -91,7 +91,7 @@ from attestation_evidence import (
     verify_chat_completion,
 )
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 
 DEFAULT_GATEWAY = "https://cloud-api.near.ai/v1"
 DEFAULT_TTL = 3600
@@ -4936,7 +4936,7 @@ SAMPLE_PROFILES = {
         "select": {"family": ["anthropic"], "tools_only": True},
         "sort": "expensive",
         "take": {"first": 32},
-        "launch": {"model": "anthropic/claude-sonnet-4-5", "strip_effort": True},
+        "launch": {"model": "anthropic/claude-sonnet-5-5", "strip_effort": True},
         "probe": {"drop_failures": True},
     },
     "lite": {
@@ -4952,7 +4952,7 @@ SAMPLE_PROFILES = {
         "select": {"tools_only": True},
         "sort": "expensive",
         "take": {"first": 32},
-        "launch": {"model": "openai/gpt-5.6-sol", "strip_effort": True},
+        "launch": {"model": "openai/gpt-6.2-astra", "strip_effort": True},
         "probe": {"drop_failures": True},
     },
 }
@@ -5030,7 +5030,7 @@ def render_agents_rules() -> str:
         "and concrete hardening patches where standard commercial filters produce false-positive refusals.\n\n"
         "3. **Complex Cross-File Architectural Refactoring:**\n"
         "   - **Subagent:** `nearai-claude`\n"
-        "   - **Target Model:** `anthropic/claude-sonnet-4-5`\n"
+        "   - **Target Model:** `anthropic/claude-sonnet-5-5`\n"
         "   - **Trigger:** Deep multi-module refactoring, breaking changes analysis, and large-scale semantic diffing "
         "requiring Anthropic Claude Sonnet's specialized code-editing capability.\n\n"
         "4. **Algorithmic Math, Performance Tuning & Bulk Tasks:**\n"
@@ -5040,7 +5040,7 @@ def render_agents_rules() -> str:
         "linting/parsing where DeepSeek provides ultra-low latency and minimal cost.\n\n"
         "5. **General Secondary Delegation:**\n"
         "   - **Subagent:** `nearai-general`\n"
-        "   - **Target Model:** `openai/gpt-5.6-sol`\n"
+        "   - **Target Model:** `openai/gpt-6.2-sol`\n"
         "   - **Trigger:** General background research, parallel verification, or non-critical secondary drafting.\n"
     )
 
@@ -5060,9 +5060,9 @@ def render_delegation_skill() -> str:
         "| :--- | :--- | :--- | :--- |\n"
         "| **Confidential IP & Secrets** | `nearai-private` | `Qwen/Qwen3.8-27B` (TEE) | Zero-trust hardware enclave (AMD SEV / Intel TDX); operator-blind. |\n"
         "| **Unfiltered Security Hardening** | `nearai-uncensored` | `Qwen/Qwen3.8-27B-abliterated` | Avoids false-positive refusals during deep defensive security audits. |\n"
-        "| **Deep Architectural Refactoring** | `nearai-claude` | `anthropic/claude-sonnet-4-5` | Premier code-editing precision and subtle multi-file semantic diffs. |\n"
+        "| **Deep Architectural Refactoring** | `nearai-claude` | `anthropic/claude-sonnet-5-5` | Premier code-editing precision and subtle multi-file semantic diffs. |\n"
         "| **High-Speed Math & Algorithms** | `nearai-deepseek` | `deepseek/deepseek-v4.1-flash-1017` | Ultra-fast token generation and low-cost mathematical proofs. |\n"
-        "| **General Secondary Tasks** | `nearai-general` | `openai/gpt-5.6-sol` | Cost-effective background delegate. |\n\n"
+        "| **General Secondary Tasks** | `nearai-general` | `openai/gpt-6.2-sol` | Cost-effective background delegate. |\n\n"
         "## How to Invoke Subagents\n\n"
         "From within an Antigravity turn, invoke the appropriate subagent by name using `invoke_subagent`:\n"
         "- `TypeName: nearai-private`\n"
@@ -5121,7 +5121,7 @@ def render_redteam_skill(model_id: str = "Qwen/Qwen3.8-27B-abliterated") -> str:
     )
 
 
-def render_refactor_skill(model_id: str = "anthropic/claude-sonnet-4-5") -> str:
+def render_refactor_skill(model_id: str = "anthropic/claude-sonnet-5-5") -> str:
     return (
         "---\n"
         "name: nearai-refactor\n"
@@ -5257,7 +5257,7 @@ def cmd_pro_setup(args) -> int:
         "nearai-delegation": render_delegation_skill(),
         "nearai-audit": render_audit_skill(subagents.get("nearai-private", {}).get("model", "Qwen/Qwen3.8-27B")),
         "nearai-redteam": render_redteam_skill(subagents.get("nearai-uncensored", {}).get("model", "Qwen/Qwen3.8-27B-abliterated")),
-        "nearai-refactor": render_refactor_skill(subagents.get("nearai-claude", {}).get("model", "anthropic/claude-sonnet-4-5")),
+        "nearai-refactor": render_refactor_skill(subagents.get("nearai-claude", {}).get("model", "anthropic/claude-sonnet-5-5")),
         "nearai-optimize": render_optimize_skill(subagents.get("nearai-deepseek", {}).get("model", "deepseek/deepseek-v4.1-flash-1017")),
     }
 
@@ -6086,9 +6086,9 @@ def cmd_pro_benchmark(args) -> int:
         target_models = [
             "Qwen/Qwen3.8-27B",
             "Qwen/Qwen3.8-27B-abliterated",
-            "anthropic/claude-sonnet-4-5",
+            "anthropic/claude-sonnet-5-5",
             "deepseek/deepseek-v4.1-flash-1017",
-            "openai/gpt-5.6-sol",
+            "openai/gpt-6.2-sol",
         ]
 
     if getattr(args, "tasks", None):
@@ -6280,7 +6280,7 @@ def cmd_pro_recommend(args) -> int:
         "refactor": {
             "title": "Deep Architectural & Multi-Module Refactoring",
             "subagent": "nearai-claude",
-            "model": "anthropic/claude-sonnet-4-5",
+            "model": "anthropic/claude-sonnet-5-5",
             "skill": "nearai-refactor",
             "tee": "Standard Cloud",
             "why": "Premier code reasoning and subtle semantic diffs across multi-file codebases.",
@@ -6296,7 +6296,7 @@ def cmd_pro_recommend(args) -> int:
         "general": {
             "title": "General-Purpose Task Offloading",
             "subagent": "nearai-general",
-            "model": "openai/gpt-5.6-sol",
+            "model": "openai/gpt-6.2-sol",
             "skill": "nearai-delegation",
             "tee": "Standard Cloud",
             "why": "High-signal multi-purpose delegate for parallel background tasks.",

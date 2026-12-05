@@ -4,6 +4,12 @@ All notable changes to `nearai-antigravity` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-05
+
+### Fixed
+- **Plugin & Starter Profile Model Alignment:** Synced remaining `anthropic/claude-sonnet-4-5` and `openai/gpt-5.6-sol` references in `STARTER_PROFILES`, `render_agents_rules()`, `render_delegation_skill()`, `render_refactor_skill()`, `pro benchmark`, and `pro recommend` to `anthropic/claude-sonnet-5-5`, `openai/gpt-6.2-sol`, and `openai/gpt-6.2-astra`.
+- **Documentation Polish:** Replaced remaining legacy `Near_AI` directory references in `README.md` and `UserGuide.md` with `nearai-antigravity` and updated the test count.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added

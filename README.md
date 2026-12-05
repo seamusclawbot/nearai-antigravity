@@ -394,13 +394,13 @@ Use `--strict` to make that a hard error (exit 2) in scripts.
 ## Files
 
 ```
-Near_AI/
+nearai-antigravity/
 ├── nearai_agy.py                main CLI & execution engine (stdlib only)
 ├── attestation_evidence.py      fail-closed attestation evidence collector
-├── verifiers/                   optional cryptographic verifiers (TDX, NRAS, OHTTP, signatures)
+├── verifiers/                   optional cryptographic verifiers (TDX, NRAS, OHTTP, signatures, E2EE v4)
 ├── profiles/*.json              intent profiles (committed)
 ├── bin/nearai-*                 lightweight bash forwarders + attestation helpers
-├── tests/                       offline unit & security-hygiene test suite (66 tests, pytest -v)
+├── tests/                       offline unit & security-hygiene test suite (74 tests, pytest -v)
 ├── reports/                     empirical benchmark & systems-test snapshots
 ├── examples/                    runnable Method 1 & Method 2 sample scripts
 └── tools/                       OpenAPI drift checker & local SSE mock gateway

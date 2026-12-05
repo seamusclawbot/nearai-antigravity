@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nearai-antigravity"
-version = "1.1.0"
+version = "1.1.1"
 description = "Bridge NEAR AI Cloud (including hardware-attested TEE models) with Google Antigravity CLI, IDE, and Desktop App."
 readme = "README.md"
 license = { file = "LICENSE" }

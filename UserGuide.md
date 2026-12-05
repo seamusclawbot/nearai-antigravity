@@ -320,7 +320,7 @@ on your `PATH`. No third-party Python packages — standard library only, by
 design.
 
 ```bash
-cd /path/to/Near_AI
+cd /path/to/nearai-antigravity
 ./nearai_agy.py init          # stores your API key, seeds starter profiles
 ./nearai_agy.py doctor        # health check: python, agy, key, catalog, cap
 ```
