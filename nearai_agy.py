@@ -69,6 +69,7 @@ import ipaddress
 import json
 import os
 import posixpath
+import random
 import re
 import secrets
 import shlex
@@ -91,7 +92,7 @@ from attestation_evidence import (
     verify_chat_completion,
 )
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 
 DEFAULT_GATEWAY = "https://cloud-api.near.ai/v1"
 DEFAULT_TTL = 3600
@@ -5026,10 +5027,10 @@ def render_plugin_json() -> str:
 
 
 PRO_CONVENIENCE_WRAPPERS = {
-    "nearai-run-cheap": ("--budget", "cheap"),
-    "nearai-run-tee": ("--budget", "cheap", "--tee"),
-    "nearai-run-workhorse": ("--budget", "balanced", "--tee"),
-    "nearai-run-frontier": ("--budget", "frontier"),
+    "nearai-run-cheap": ("--budget", "cheap", "--timeout", "180"),
+    "nearai-run-tee": ("--budget", "cheap", "--tee", "--timeout", "300"),
+    "nearai-run-workhorse": ("--budget", "balanced", "--tee", "--timeout", "360"),
+    "nearai-run-frontier": ("--budget", "frontier", "--timeout", "360"),
     "nearai-models": ("--list-models", "--sort", "cheap"),
 }
 
@@ -5105,11 +5106,17 @@ def render_delegation_skill() -> str:
         "- `--model <exact-id>` — invoke **any** model from the full catalog directly\n"
         "- `--list-models [--sort cheap|context|expensive] [--tee] [--json]` — inspect all live models & $/Mtok pricing on demand\n\n"
         "## Human-Friendly `bin/` Shortcuts\n\n"
-        "- `nearai-run-cheap` (`--budget cheap`)\n"
-        "- `nearai-run-tee` (`--budget cheap --tee`)\n"
-        "- `nearai-run-workhorse` (`--budget balanced --tee`)\n"
-        "- `nearai-run-frontier` (`--budget frontier`)\n"
+        "- `nearai-run-cheap` (`--budget cheap --timeout 180`)\n"
+        "- `nearai-run-tee` (`--budget cheap --tee --timeout 300`)\n"
+        "- `nearai-run-workhorse` (`--budget balanced --tee --timeout 360`)\n"
+        "- `nearai-run-frontier` (`--budget frontier --timeout 360`)\n"
         "- `nearai-models` (`--list-models --sort cheap`)\n\n"
+        "## Reliability & Chunking Guidelines\n\n"
+        "- **Chunk size:** Keep multi-file code bundles to **~30k–45k chars** per call for TEE reasoning models (`DeepSeek-V4.1-Flash-1017`, `Qwen3.8-27B`, `z-ai/glm-5.3-flash`). Larger bundles (>50k chars) can spend 3–6 minutes in hidden reasoning.\n"
+        "- **Prefer `--stream` (default):** Avoid `--no-stream` on large inputs so long generation doesn't hit socket read timeouts.\n"
+        "- **Fast sweeps:** Pass `--reasoning-effort low` when summarizing or doing quick passes to minimize hidden reasoning time.\n"
+        "- **Combined inputs:** `--prompt`, `--file`, and piped `stdin` are all combined cleanly (never overwritten).\n"
+        "- **Auto-retry:** Transient HTTP `429`/`502`/`503`/`504` responses automatically retry with exponential backoff (default `--max-retries 3`).\n\n"
         "## Quick Reference: Skills & Subagents\n\n"
         "| Task Need | Skill / Subagent | Default Policy | Typical Model |\n"
         "| :--- | :--- | :--- | :--- |\n"
@@ -5145,8 +5152,9 @@ def render_compress_skill() -> str:
         "Use this skill whenever a file, build log, git diff, or document set is large (>300 lines) "
         "so raw text stays out of the primary orchestrator's context window.\n\n"
         "## Default Routing Policy (Overridable)\n"
-        "- **Default:** `--budget cheap --min-context 500k` (resolves to 1M-context ultra-cheap models like `z-ai/glm-5.3-flash` TEE)\n"
-        "- **Confidential files:** add `--tee` (or use `nearai-run-tee`)\n"
+        "- **Default:** `--budget cheap --min-context 500k --reasoning-effort low` (resolves to 1M-context ultra-cheap models like `z-ai/glm-5.3-flash` TEE)\n"
+        "- **Confidential files:** add `--tee` (or use `nearai-run-tee --reasoning-effort low`)\n"
+        "- **Chunking:** Keep code bundles under ~45k chars per call (or split into logical chunks) and keep `--stream` enabled.\n"
         "- **Custom model:** override with `--model <id>`\n\n"
         "## Output Contract\n"
         "Request a structured, high-signal brief containing:\n"
@@ -5205,9 +5213,10 @@ def render_review_skill() -> str:
         "# NEAR AI Diff & Pre-PR Code Review\n\n"
         "Use this skill for fast, independent code review of git diffs or modified modules before committing or opening a PR.\n\n"
         "## Default Routing Policy (Overridable)\n"
-        "- **Default:** `--budget balanced --tee` (resolves to `deepseek-ai/DeepSeek-V4.1-Flash-1017` 1M TEE)\n"
+        "- **Default:** `--budget balanced --tee --timeout 360` (resolves to `deepseek-ai/DeepSeek-V4.1-Flash-1017` 1M TEE)\n"
         "- **High-stakes / architecture PR:** override with `--budget frontier` (or `nearai-run-frontier`)\n"
-        "- **Quick lint / typo sweep:** override with `--budget cheap` (or `nearai-run-cheap`)\n\n"
+        "- **Quick lint / typo sweep:** override with `--budget cheap --reasoning-effort low` (or `nearai-run-cheap --reasoning-effort low`)\n"
+        "- **Chunking:** Split large diffs/codebases into **~30k–45k char** bundles and keep `--stream` enabled.\n\n"
         "## Review Checklist\n"
         "1. **Correctness & Edge Cases:** Off-by-one errors, null/None handling, unhandled exceptions, race conditions.\n"
         "2. **Regressions & Contracts:** Broken public signatures, backward-compatibility breaks, missing error propagation.\n"
@@ -5259,7 +5268,8 @@ def render_audit_skill(model_id: str = "Qwen/Qwen3.8-27B") -> str:
         "# NEAR AI Confidential Security & Cryptography Audit\n\n"
         "This skill guides security audits requiring complete hardware isolation.\n\n"
         "## Default Routing Policy (Overridable)\n"
-        f"- **Default:** `--model {model_id}` (Hardware-attested TEE enclave; $0.04/Mtok input)\n"
+        f"- **Default:** `--model {model_id} --timeout 360` (Hardware-attested TEE enclave; $0.04/Mtok input)\n"
+        "- **Chunking & speed:** Keep code bundles to **~30k–45k chars** with `--stream` (default); add `--reasoning-effort low` for fast initial sweeps.\n"
         "- **Alternative TEE models:** `--budget balanced --tee` or `--list-models --tee`\n\n"
         "## Auditing Invariants\n"
         "1. **Timing Attacks:** Verify all token/hash comparisons use constant-time functions (`hmac.compare_digest` / `secrets.compare_digest`).\n"
@@ -5282,7 +5292,8 @@ def render_redteam_skill(model_id: str = "Qwen/Qwen3.8-27B-abliterated") -> str:
         "# NEAR AI Unfiltered Security Hardening Review\n\n"
         "This skill guides deep defensive security audits and vulnerability remediation.\n\n"
         "## Default Routing Policy (Overridable)\n"
-        f"- **Default:** `--model {model_id}` (TEE, unfiltered technical review)\n"
+        f"- **Default:** `--model {model_id} --timeout 360` (TEE, unfiltered technical review)\n"
+        "- **Chunking & speed:** Keep code bundles to **~30k–45k chars** with `--stream` (default); add `--reasoning-effort low` for fast triage.\n"
         "- **Long-context alternative (1M TEE):** `--model deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`\n\n"
         "## Usage Directives\n"
         "1. **Deep Security Verification:** Use for auditing parser differentials, HTTP framing edge cases, auth isolation, and input validation where standard filters trigger false-positive refusals.\n"
@@ -6078,6 +6089,89 @@ def _resolve_pro_exec_model(args, cfg: dict) -> str:
     die("Unknown --budget value: %r (expected cheap, balanced, or frontier)" % effective_budget)
 
 
+_PRO_EXEC_RETRYABLE_STATUSES = {429, 502, 503, 504}
+
+
+def _pro_exec_retry_delay(attempt: int, retry_after: str = None) -> float:
+    """Compute bounded exponential backoff with jitter (or honor Retry-After up to 30s)."""
+    if retry_after:
+        try:
+            ra = float(str(retry_after).strip())
+            if ra > 0:
+                return min(30.0, ra)
+        except ValueError:
+            pass
+    base = min(30.0, 2.0 * (2 ** attempt))
+    return base * random.uniform(0.75, 1.25)
+
+
+def _assemble_pro_exec_prompt(args) -> str:
+    """Combine --prompt, --file, and piped stdin without silently dropping or overwriting any input."""
+    parts = []
+    prompt_arg = getattr(args, "prompt", None)
+    if prompt_arg:
+        parts.append(str(prompt_arg))
+
+    input_file = getattr(args, "input_file", None)
+    if input_file:
+        p = Path(input_file)
+        if not p.is_file():
+            die("Input file not found: %s" % input_file)
+        file_text = p.read_text(encoding="utf-8")
+        if file_text:
+            parts.append(file_text)
+
+    try:
+        stdin_is_tty = sys.stdin is None or sys.stdin.isatty()
+    except Exception:
+        stdin_is_tty = True
+
+    if not stdin_is_tty:
+        try:
+            piped = sys.stdin.read()
+        except Exception:
+            piped = ""
+        if piped and piped.strip():
+            parts.append(piped)
+
+    if not parts:
+        die("No prompt provided. Pass --prompt, --file, or pipe input via stdin.")
+
+    return "\n\n".join(parts)
+
+
+def _is_reasoning_effort_error(status: int, detail: str) -> bool:
+    if status != 400:
+        return False
+    low = (detail or "").lower()
+    return "reasoning_effort" in low or "extra inputs are not permitted" in low
+
+
+def _die_empty_pro_exec_stream(model: str, timeout: int, truncation_reason: str,
+                               reasoning_chars: int, finish_reason: str,
+                               stream_error: str, e2ee: bool = False) -> None:
+    prefix = "E2EE stream" if e2ee else "Stream"
+    if stream_error:
+        die("Upstream NEAR AI %s error (%s): %s" % (prefix.lower(), model, stream_error[:240]))
+    if truncation_reason == "timeout":
+        die(
+            "%s reached --timeout (%ds) before emitting content "
+            "(model=%s, reasoning_chars=%d; retry with a higher --timeout, --reasoning-effort low, or a smaller input chunk)"
+            % (prefix, timeout, model, reasoning_chars)
+        )
+    if truncation_reason == "byte_limit":
+        die(
+            "%s exceeded byte limit (%d bytes) before emitting content "
+            "(model=%s, reasoning_chars=%d)"
+            % (prefix, MAX_PROXY_SSE_BYTES, model, reasoning_chars)
+        )
+    die(
+        "Upstream NEAR AI model (%s) returned empty content "
+        "(finish_reason=%s, reasoning_chars=%d)"
+        % (model, finish_reason or "unknown", reasoning_chars)
+    )
+
+
 def cmd_pro_exec(args) -> int:
     cfg = load_config()
     if getattr(args, "list_models", False):
@@ -6092,18 +6186,7 @@ def cmd_pro_exec(args) -> int:
     except ValueError as exc:
         die(str(exc))
     model = _resolve_pro_exec_model(args, cfg)
-
-    prompt = getattr(args, "prompt", None)
-    if getattr(args, "input_file", None):
-        p = Path(args.input_file)
-        if not p.is_file():
-            die("Input file not found: %s" % args.input_file)
-        prompt = p.read_text(encoding="utf-8")
-    elif not prompt and not sys.stdin.isatty():
-        prompt = sys.stdin.read()
-
-    if not prompt:
-        die("No prompt provided. Pass --prompt, --file, or pipe input via stdin.")
+    prompt = _assemble_pro_exec_prompt(args)
 
     messages = []
     if getattr(args, "system", None):
@@ -6115,6 +6198,10 @@ def cmd_pro_exec(args) -> int:
     e2ee = bool(getattr(args, "e2ee", False))
     e2ee_version_arg = getattr(args, "e2ee_version", None)
     e2ee_version = int(e2ee_version_arg) if e2ee_version_arg in (3, 4) else None
+    timeout = max(1, int(getattr(args, "timeout", 300) or 300))
+    max_retries = max(0, int(getattr(args, "max_retries", 3) if getattr(args, "max_retries", None) is not None else 3))
+    show_reasoning = bool(getattr(args, "show_reasoning", False))
+    reasoning_effort = getattr(args, "reasoning_effort", None)
 
     payload = {
         "model": model,
@@ -6122,9 +6209,10 @@ def cmd_pro_exec(args) -> int:
         "stream": stream and not json_out,
     }
     if getattr(args, "max_tokens", None):
-        payload["max_tokens"] = args.max_tokens
+        payload["max_tokens"] = int(args.max_tokens)
+    if reasoning_effort:
+        payload["reasoning_effort"] = reasoning_effort
 
-    body = json.dumps(payload).encode("utf-8")
     headers = {
         "Authorization": "Bearer " + key,
         "Content-Type": "application/json",
@@ -6141,217 +6229,298 @@ def cmd_pro_exec(args) -> int:
             transport = _create_e2ee_transport(gateway, key, e2ee_version=e2ee_version)
         except RuntimeError as exc:
             die(str(exc))
-        chunks = None
+        stripped_effort = False
         try:
-            timeout = max(1, int(getattr(args, "timeout", 120) or 120))
-            show_reasoning = bool(getattr(args, "show_reasoning", False))
             with transport:
-                status, _ct, chunks = transport.send(
-                    "POST", target_url, headers=headers, body=body, timeout=timeout
-                )
-                try:
-                    if status >= 400:
-                        ebuf = bytearray()
-                        for c in chunks:
-                            if len(ebuf) + len(c) > MAX_PROXY_UPSTREAM_BODY:
-                                break
-                            ebuf.extend(c)
-                        err_raw = bytes(ebuf).decode("utf-8", "replace")
-                        die("Upstream NEAR AI E2EE request failed: [%d] %s" % (status, err_raw[:240]))
-                    if stream and not json_out:
-                        accumulated = []
-                        reasoning_chars = 0
-                        ptok = max(1, len(prompt) // 4)
-                        ctok = 0
-                        buf = bytearray()
-                        streamed_bytes = 0
-                        deadline = time.monotonic() + float(timeout)
-                        saw_done = False
-                        truncated = False
+                attempt = 0
+                while True:
+                    body = json.dumps(payload).encode("utf-8")
+                    chunks = None
+                    status, _ct, chunks = transport.send(
+                        "POST", target_url, headers=headers, body=body, timeout=timeout
+                    )
+                    try:
+                        if status >= 400:
+                            ebuf = bytearray()
+                            for c in chunks:
+                                if len(ebuf) + len(c) > MAX_PROXY_UPSTREAM_BODY:
+                                    break
+                                ebuf.extend(c)
+                            err_raw = bytes(ebuf).decode("utf-8", "replace")
+                            if not stripped_effort and "reasoning_effort" in payload and _is_reasoning_effort_error(status, err_raw):
+                                payload.pop("reasoning_effort", None)
+                                stripped_effort = True
+                                sys.stderr.write("[nearai-agent-runner] %s rejected reasoning_effort; retrying without it\n" % model)
+                                sys.stderr.flush()
+                                continue
+                            if status in _PRO_EXEC_RETRYABLE_STATUSES and attempt < max_retries:
+                                delay = _pro_exec_retry_delay(attempt)
+                                attempt += 1
+                                sys.stderr.write(
+                                    "[nearai-agent-runner] E2EE HTTP %d (attempt %d/%d); retrying in %.1fs...\n"
+                                    % (status, attempt, max_retries, delay)
+                                )
+                                sys.stderr.flush()
+                                time.sleep(delay)
+                                continue
+                            die("Upstream NEAR AI E2EE request failed: [%d] %s" % (status, err_raw[:240]))
+                        if stream and not json_out:
+                            accumulated = []
+                            reasoning_chars = 0
+                            finish_reason = None
+                            stream_error = ""
+                            ptok = max(1, len(prompt) // 4)
+                            ctok = 0
+                            buf = bytearray()
+                            streamed_bytes = 0
+                            deadline = time.monotonic() + float(timeout)
+                            saw_done = False
+                            truncation_reason = ""
 
-                        def _consume_sse_line(line_b: bytes) -> bool:
-                            nonlocal ptok, ctok, reasoning_chars, saw_done
-                            line_str = line_b.decode("utf-8", "replace").strip()
-                            if not line_str.startswith("data:"):
+                            def _consume_sse_line(line_b: bytes) -> bool:
+                                nonlocal ptok, ctok, reasoning_chars, saw_done, finish_reason, stream_error
+                                line_str = line_b.decode("utf-8", "replace").strip()
+                                if not line_str.startswith("data:"):
+                                    return False
+                                data_part = line_str[5:].strip()
+                                if data_part == "[DONE]":
+                                    saw_done = True
+                                    return True
+                                try:
+                                    parsed = json.loads(data_part)
+                                    if isinstance(parsed, dict) and parsed.get("error"):
+                                        eobj = parsed.get("error")
+                                        stream_error = (eobj.get("message") if isinstance(eobj, dict) else str(eobj)) or str(eobj)
+                                        return True
+                                    usage = parsed.get("usage")
+                                    if usage:
+                                        ptok = usage.get("prompt_tokens", ptok)
+                                        ctok = usage.get("completion_tokens", ctok)
+                                    choices = parsed.get("choices") or []
+                                    if choices:
+                                        if choices[0].get("finish_reason"):
+                                            finish_reason = choices[0].get("finish_reason")
+                                        delta = choices[0].get("delta") or {}
+                                    else:
+                                        delta = {}
+                                    reasoning = delta.get("reasoning_content") or ""
+                                    if reasoning:
+                                        reasoning_chars += len(reasoning)
+                                        if show_reasoning:
+                                            sys.stderr.write(reasoning)
+                                            sys.stderr.flush()
+                                    content = delta.get("content") or ""
+                                    if content:
+                                        accumulated.append(content)
+                                        sys.stdout.write(content)
+                                        sys.stdout.flush()
+                                except Exception:
+                                    pass
                                 return False
-                            data_part = line_str[5:].strip()
-                            if data_part == "[DONE]":
-                                saw_done = True
-                                return True
+
+                            for chunk in chunks:
+                                streamed_bytes += len(chunk)
+                                if streamed_bytes > MAX_PROXY_SSE_BYTES:
+                                    truncation_reason = "byte_limit"
+                                    break
+                                if time.monotonic() > deadline:
+                                    truncation_reason = "timeout"
+                                    break
+                                buf.extend(chunk)
+                                while True:
+                                    nl = buf.find(b"\n")
+                                    if nl == -1:
+                                        break
+                                    line_b = bytes(buf[:nl])
+                                    del buf[:nl + 1]
+                                    if _consume_sse_line(line_b):
+                                        break
+                                if saw_done or stream_error:
+                                    break
+                            if buf and not saw_done and not truncation_reason and not stream_error:
+                                _consume_sse_line(bytes(buf))
+                            if accumulated:
+                                sys.stdout.write("\n")
+                            if not ctok:
+                                ctok = max(1, (len("".join(accumulated)) + reasoning_chars) // 4)
+                            record_ledger_entry(model, ptok, ctok, caller="pro exec (e2ee)")
+                            if stream_error or not accumulated:
+                                _die_empty_pro_exec_stream(
+                                    model, timeout, truncation_reason, reasoning_chars,
+                                    finish_reason, stream_error, e2ee=True,
+                                )
+                            return 0
+                        else:
+                            rbuf = bytearray()
+                            for c in chunks:
+                                if len(rbuf) + len(c) > MAX_PROXY_UPSTREAM_BODY:
+                                    die("Upstream NEAR AI E2EE response exceeded size limit")
+                                rbuf.extend(c)
+                            raw = bytes(rbuf).decode("utf-8", "replace")
+                            data = json.loads(raw)
+                            usage = data.get("usage") or {}
+                            ptok = usage.get("prompt_tokens") or max(1, len(prompt) // 4)
+                            ctok = usage.get("completion_tokens") or 0
+                            if json_out:
+                                print(json.dumps(data, indent=2))
+                            else:
+                                choices = data.get("choices") or []
+                                msg_obj = choices[0].get("message", {}) if choices else {}
+                                content = msg_obj.get("content") or ""
+                                finish_reason = choices[0].get("finish_reason") if choices else None
+                                reasoning_chars = len(msg_obj.get("reasoning_content") or "")
+                                if not ctok:
+                                    ctok = max(1, (len(content) + reasoning_chars) // 4)
+                                if not content.strip():
+                                    record_ledger_entry(model, ptok, ctok, caller="pro exec (e2ee)")
+                                    _die_empty_pro_exec_stream(
+                                        model, timeout, "", reasoning_chars, finish_reason, "", e2ee=True
+                                    )
+                                print(content)
+                            record_ledger_entry(model, ptok, ctok, caller="pro exec (e2ee)")
+                            return 0
+                    finally:
+                        if chunks is not None and hasattr(chunks, "close"):
                             try:
-                                parsed = json.loads(data_part)
-                                usage = parsed.get("usage")
-                                if usage:
-                                    ptok = usage.get("prompt_tokens", ptok)
-                                    ctok = usage.get("completion_tokens", ctok)
-                                choices = parsed.get("choices") or []
-                                delta = (choices[0].get("delta") or {}) if choices else {}
-                                reasoning = delta.get("reasoning_content") or ""
-                                if reasoning:
-                                    reasoning_chars += len(reasoning)
-                                    if show_reasoning:
-                                        sys.stderr.write(reasoning)
-                                        sys.stderr.flush()
-                                content = delta.get("content") or ""
-                                if content:
-                                    accumulated.append(content)
-                                    sys.stdout.write(content)
-                                    sys.stdout.flush()
+                                chunks.close()
                             except Exception:
                                 pass
-                            return False
-
-                        for chunk in chunks:
-                            streamed_bytes += len(chunk)
-                            if streamed_bytes > MAX_PROXY_SSE_BYTES or time.monotonic() > deadline:
-                                truncated = True
-                                break
-                            buf.extend(chunk)
-                            while True:
-                                nl = buf.find(b"\n")
-                                if nl == -1:
-                                    break
-                                line_b = bytes(buf[:nl])
-                                del buf[:nl + 1]
-                                if _consume_sse_line(line_b):
-                                    break
-                            if saw_done:
-                                break
-                        if buf and not saw_done and not truncated:
-                            _consume_sse_line(bytes(buf))
-                        if accumulated:
-                            sys.stdout.write("\n")
-                        if not ctok:
-                            ctok = max(1, (len("".join(accumulated)) + reasoning_chars) // 4)
-                        record_ledger_entry(model, ptok, ctok, caller="pro exec (e2ee)")
-                        if truncated and not accumulated:
-                            die(
-                                "E2EE stream reached timeout/limit before emitting content "
-                                "(reasoning_chars=%d; retry with a higher --timeout or --show-reasoning)"
-                                % reasoning_chars
-                            )
-                        return 0
-                    else:
-                        rbuf = bytearray()
-                        for c in chunks:
-                            if len(rbuf) + len(c) > MAX_PROXY_UPSTREAM_BODY:
-                                die("Upstream NEAR AI E2EE response exceeded size limit")
-                            rbuf.extend(c)
-                        raw = bytes(rbuf).decode("utf-8", "replace")
-                        data = json.loads(raw)
-                        usage = data.get("usage") or {}
-                        ptok = usage.get("prompt_tokens") or max(1, len(prompt) // 4)
-                        ctok = usage.get("completion_tokens") or 0
-                        if json_out:
-                            print(json.dumps(data, indent=2))
-                        else:
-                            choices = data.get("choices") or []
-                            content = choices[0].get("message", {}).get("content", "") if choices else ""
-                            if not ctok:
-                                ctok = max(1, len(content) // 4)
-                            print(content)
-                        record_ledger_entry(model, ptok, ctok, caller="pro exec (e2ee)")
-                        return 0
-                finally:
-                    if chunks is not None and hasattr(chunks, "close"):
-                        try:
-                            chunks.close()
-                        except Exception:
-                            pass
+        except SystemExit:
+            raise
         except Exception as exc:
             die("NEAR AI E2EE request failed: %s" % exc)
 
-    req = urllib.request.Request(
-        target_url,
-        data=body,
-        headers=headers,
-        method="POST"
-    )
-
-    try:
-        timeout = max(1, int(getattr(args, "timeout", 120) or 120))
-        show_reasoning = bool(getattr(args, "show_reasoning", False))
-        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
-            if stream and not json_out:
-                accumulated = []
-                reasoning_chars = 0
-                ptok = max(1, len(prompt) // 4)
-                ctok = 0
-                streamed_bytes = 0
-                deadline = time.monotonic() + float(timeout)
-                truncated = False
-                for line in resp:
-                    streamed_bytes += len(line)
-                    if streamed_bytes > MAX_PROXY_SSE_BYTES or time.monotonic() > deadline:
-                        truncated = True
-                        break
-                    line_str = line.decode("utf-8", "replace").strip()
-                    if not line_str.startswith("data:"):
-                        continue
-                    data_part = line_str[5:].strip()
-                    if data_part == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data_part)
-                        usage = chunk.get("usage")
-                        if usage:
-                            ptok = usage.get("prompt_tokens", ptok)
-                            ctok = usage.get("completion_tokens", ctok)
-                        choices = chunk.get("choices") or []
-                        delta = (choices[0].get("delta") or {}) if choices else {}
-                        reasoning = delta.get("reasoning_content") or ""
-                        if reasoning:
-                            reasoning_chars += len(reasoning)
-                            if show_reasoning:
-                                sys.stderr.write(reasoning)
-                                sys.stderr.flush()
-                        content = delta.get("content") or ""
-                        if content:
-                            accumulated.append(content)
-                            sys.stdout.write(content)
-                            sys.stdout.flush()
-                    except Exception:
-                        pass
-                if accumulated:
-                    sys.stdout.write("\n")
-                if not ctok:
-                    ctok = max(1, (len("".join(accumulated)) + reasoning_chars) // 4)
-                record_ledger_entry(model, ptok, ctok, caller="pro exec")
-                if truncated and not accumulated:
-                    die(
-                        "Stream reached timeout/limit before emitting content "
-                        "(reasoning_chars=%d; retry with a higher --timeout or --show-reasoning)"
-                        % reasoning_chars
-                    )
-                return 0
-            else:
-                raw = _read_http_bounded(resp).decode("utf-8", "replace")
-                data = json.loads(raw)
-                usage = data.get("usage") or {}
-                ptok = usage.get("prompt_tokens") or max(1, len(prompt) // 4)
-                ctok = usage.get("completion_tokens") or 0
-                if json_out:
-                    print(json.dumps(data, indent=2))
-                else:
-                    choices = data.get("choices") or []
-                    content = choices[0].get("message", {}).get("content", "") if choices else ""
-                    if not ctok:
-                        ctok = max(1, len(content) // 4)
-                    print(content)
-                record_ledger_entry(model, ptok, ctok, caller="pro exec")
-                return 0
-    except urllib.error.HTTPError as exc:
-        detail = ""
+    stripped_effort = False
+    attempt = 0
+    while True:
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            target_url,
+            data=body,
+            headers=headers,
+            method="POST"
+        )
         try:
-            resp_payload = json.loads(_read_http_bounded(exc, 64 * 1024).decode("utf-8", "replace"))
-            err_obj = resp_payload.get("error")
-            detail = (err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)) or ""
-        except (ValueError, OSError):
+            with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
+                if stream and not json_out:
+                    accumulated = []
+                    reasoning_chars = 0
+                    finish_reason = None
+                    stream_error = ""
+                    ptok = max(1, len(prompt) // 4)
+                    ctok = 0
+                    streamed_bytes = 0
+                    deadline = time.monotonic() + float(timeout)
+                    truncation_reason = ""
+                    for line in resp:
+                        streamed_bytes += len(line)
+                        if streamed_bytes > MAX_PROXY_SSE_BYTES:
+                            truncation_reason = "byte_limit"
+                            break
+                        if time.monotonic() > deadline:
+                            truncation_reason = "timeout"
+                            break
+                        line_str = line.decode("utf-8", "replace").strip()
+                        if not line_str.startswith("data:"):
+                            continue
+                        data_part = line_str[5:].strip()
+                        if data_part == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_part)
+                            if isinstance(chunk, dict) and chunk.get("error"):
+                                eobj = chunk.get("error")
+                                stream_error = (eobj.get("message") if isinstance(eobj, dict) else str(eobj)) or str(eobj)
+                                break
+                            usage = chunk.get("usage")
+                            if usage:
+                                ptok = usage.get("prompt_tokens", ptok)
+                                ctok = usage.get("completion_tokens", ctok)
+                            choices = chunk.get("choices") or []
+                            if choices:
+                                if choices[0].get("finish_reason"):
+                                    finish_reason = choices[0].get("finish_reason")
+                                delta = choices[0].get("delta") or {}
+                            else:
+                                delta = {}
+                            reasoning = delta.get("reasoning_content") or ""
+                            if reasoning:
+                                reasoning_chars += len(reasoning)
+                                if show_reasoning:
+                                    sys.stderr.write(reasoning)
+                                    sys.stderr.flush()
+                            content = delta.get("content") or ""
+                            if content:
+                                accumulated.append(content)
+                                sys.stdout.write(content)
+                                sys.stdout.flush()
+                        except Exception:
+                            pass
+                    if accumulated:
+                        sys.stdout.write("\n")
+                    if not ctok:
+                        ctok = max(1, (len("".join(accumulated)) + reasoning_chars) // 4)
+                    record_ledger_entry(model, ptok, ctok, caller="pro exec")
+                    if stream_error or not accumulated:
+                        _die_empty_pro_exec_stream(
+                            model, timeout, truncation_reason, reasoning_chars,
+                            finish_reason, stream_error, e2ee=False,
+                        )
+                    return 0
+                else:
+                    raw = _read_http_bounded(resp).decode("utf-8", "replace")
+                    data = json.loads(raw)
+                    usage = data.get("usage") or {}
+                    ptok = usage.get("prompt_tokens") or max(1, len(prompt) // 4)
+                    ctok = usage.get("completion_tokens") or 0
+                    if json_out:
+                        print(json.dumps(data, indent=2))
+                    else:
+                        choices = data.get("choices") or []
+                        msg_obj = choices[0].get("message", {}) if choices else {}
+                        content = msg_obj.get("content") or ""
+                        finish_reason = choices[0].get("finish_reason") if choices else None
+                        reasoning_chars = len(msg_obj.get("reasoning_content") or "")
+                        if not ctok:
+                            ctok = max(1, (len(content) + reasoning_chars) // 4)
+                        if not content.strip():
+                            record_ledger_entry(model, ptok, ctok, caller="pro exec")
+                            _die_empty_pro_exec_stream(
+                                model, timeout, "", reasoning_chars, finish_reason, "", e2ee=False
+                            )
+                        print(content)
+                    record_ledger_entry(model, ptok, ctok, caller="pro exec")
+                    return 0
+        except urllib.error.HTTPError as exc:
             detail = ""
-        error_msg = "[%d] %s" % (exc.code, detail or exc.reason)
-        die("Upstream NEAR AI request failed: %s" % error_msg)
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        die("Connection to NEAR AI gateway failed: %s" % exc)
+            try:
+                raw_err = _read_http_bounded(exc, 64 * 1024).decode("utf-8", "replace")
+                resp_payload = json.loads(raw_err)
+                err_obj = resp_payload.get("error")
+                detail = (err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)) or raw_err[:240]
+            except (ValueError, OSError):
+                detail = ""
+            if not stripped_effort and "reasoning_effort" in payload and _is_reasoning_effort_error(exc.code, detail):
+                payload.pop("reasoning_effort", None)
+                stripped_effort = True
+                sys.stderr.write("[nearai-agent-runner] %s rejected reasoning_effort; retrying without it\n" % model)
+                sys.stderr.flush()
+                continue
+            if exc.code in _PRO_EXEC_RETRYABLE_STATUSES and attempt < max_retries:
+                retry_after = exc.headers.get("Retry-After") if getattr(exc, "headers", None) else None
+                delay = _pro_exec_retry_delay(attempt, retry_after=retry_after)
+                attempt += 1
+                sys.stderr.write(
+                    "[nearai-agent-runner] HTTP %d (attempt %d/%d); retrying in %.1fs...\n"
+                    % (exc.code, attempt, max_retries, delay)
+                )
+                sys.stderr.flush()
+                time.sleep(delay)
+                continue
+            error_msg = "[%d] %s" % (exc.code, detail or exc.reason)
+            die("Upstream NEAR AI request failed: %s" % error_msg)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            die("Connection to NEAR AI gateway failed: %s" % exc)
 
 
 def _evaluate_json_schema(text: str, required_keys: list[str]) -> bool:
@@ -7086,7 +7255,10 @@ def main(argv=None) -> int:
     p_pro_exec.add_argument("--e2ee", action="store_true", help="enable opt-in E2EE v4 enclave encryption (requires nearai-inference-sdk>=0.4.0)")
     p_pro_exec.add_argument("--e2ee-version", type=int, choices=[3, 4], default=4, help="E2EE protocol version (default: 4)")
     p_pro_exec.add_argument("--show-reasoning", action="store_true", help="stream reasoning_content deltas to stderr")
-    p_pro_exec.add_argument("--timeout", type=int, default=120, help="request timeout in seconds (default: 120)")
+    p_pro_exec.add_argument("--reasoning-effort", dest="reasoning_effort", choices=["none", "low", "medium", "high"], default=None, help="optional reasoning effort hint (auto-stripped if rejected by model)")
+    p_pro_exec.add_argument("--max-tokens", dest="max_tokens", type=int, default=None, help="optional max completion tokens")
+    p_pro_exec.add_argument("--max-retries", dest="max_retries", type=int, default=3, help="max retries with exponential backoff on HTTP 429/502/503/504 (default: 3, 0 to disable)")
+    p_pro_exec.add_argument("--timeout", type=int, default=300, help="request timeout in seconds (default: 300)")
     p_pro_exec.set_defaults(func=cmd_pro_exec)
 
     p_pro_uninst = pro_sub.add_parser("uninstall", parents=[common], help="uninstall Agy Pro plugin")

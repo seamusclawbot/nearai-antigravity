@@ -4,6 +4,17 @@ All notable changes to `nearai-antigravity` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-05
+
+### Added
+- **Transient Overload Retries (`--max-retries`, default `3`):** `pro exec` / `nearai-agent-runner` now retries HTTP `429`/`502`/`503`/`504` with bounded exponential backoff + jitter (honoring `Retry-After` up to 30s) on both standard HTTP and `--e2ee` paths.
+- **Reasoning Effort & Output Controls:** Added `--reasoning-effort none|low|medium|high` (with automatic strip-and-retry once if rejected with HTTP 400) and `--max-tokens` to `pro exec`.
+
+### Fixed
+- **Combined Inputs (`--prompt` + `--file` + `stdin`):** Piped `stdin` is no longer ignored when `--prompt` is passed, and `--file` no longer overwrites `--prompt`; all supplied inputs are cleanly combined.
+- **Empty-Output & SSE Error Guard:** `pro exec` now detects upstream SSE `"error"` payloads, distinguishes `--timeout` vs. `byte_limit`, and exits non-zero with `finish_reason` and `reasoning_chars` instead of silently exiting `0` on empty responses.
+- **Long-Reasoning Timeouts & Skill Chunking:** Bumped default `pro exec --timeout` to `300s`, tuned `bin/nearai-run-*` timeout presets (`180s`–`360s`), and documented empirical 30k–45k char chunking and `--reasoning-effort low` guidance across skills.
+
 ## [1.2.0] - 2026-12-05
 
 ### Added

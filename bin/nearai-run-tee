@@ -4,4 +4,4 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-exec "${SCRIPT_DIR}/nearai-agent-runner" --budget cheap --tee "$@"
+exec "${SCRIPT_DIR}/nearai-agent-runner" --budget cheap --tee --timeout 300 "$@"

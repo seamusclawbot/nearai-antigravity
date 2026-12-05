@@ -1415,6 +1415,143 @@ class TestAgyProBenchmarkAndRecommend(unittest.TestCase):
                     "moonshotai/kimi-k3",
                 ])
 
+    def test_pro_exec_input_combining_retries_effort_fallback_and_empty_guard(self):
+        import io
+
+        # 1. Input combining: --prompt + piped stdin, and --prompt + --file
+        class FakeStdin(io.StringIO):
+            def isatty(self):
+                return False
+
+        with mock.patch.object(sys, "stdin", FakeStdin("piped backlog data")):
+            combined = n._assemble_pro_exec_prompt(
+                types.SimpleNamespace(prompt="Summarize this:", input_file=None)
+            )
+            self.assertIn("Summarize this:", combined)
+            self.assertIn("piped backlog data", combined)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fpath = Path(tmpdir) / "bundle.txt"
+            fpath.write_text("file payload content", encoding="utf-8")
+            with mock.patch.object(sys, "stdin", FakeStdin("")):
+                combined_f = n._assemble_pro_exec_prompt(
+                    types.SimpleNamespace(prompt="Audit this:", input_file=str(fpath))
+                )
+                self.assertIn("Audit this:", combined_f)
+                self.assertIn("file payload content", combined_f)
+
+        # 2. HTTP 429 retry + reasoning_effort 400 fallback + empty-stream guard
+        state = {"mode": "retry429", "calls": 0, "bodies": []}
+
+        class MockReliabilityGateway(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args, **kwargs):
+                pass
+
+            def do_POST(self):
+                clen = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(clen).decode("utf-8")
+                body = json.loads(raw)
+                state["calls"] += 1
+                state["bodies"].append(body)
+
+                if state["mode"] == "retry429":
+                    if state["calls"] <= 2:
+                        self.send_response(429)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Retry-After", "1")
+                        self.end_headers()
+                        self.wfile.write(b'{"error": {"message": "overloaded"}}')
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"choices":[{"delta":{"content":"RECOVERED"}}]}\n\n')
+                    self.wfile.write(b'data: [DONE]\n\n')
+                    return
+
+                if state["mode"] == "effort400":
+                    if "reasoning_effort" in body:
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"error": {"message": "reasoning_effort: Extra inputs are not permitted"}}')
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"choices":[{"delta":{"content":"STRIPPED_OK"}}]}\n\n')
+                    self.wfile.write(b'data: [DONE]\n\n')
+                    return
+
+                if state["mode"] == "empty_sse":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+                    self.wfile.write(b'data: [DONE]\n\n')
+                    return
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockReliabilityGateway)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            mock_cfg = {"gateway_url": f"http://127.0.0.1:{port}/v1"}
+            with mock.patch.object(n, "load_config", return_value=mock_cfg), \
+                 mock.patch.object(n, "resolve_api_key", return_value="sk-test"), \
+                 mock.patch.object(n, "record_ledger_entry", return_value={}), \
+                 mock.patch.object(n.time, "sleep", return_value=None), \
+                 mock.patch.object(sys, "stdin", FakeStdin("")):
+                # 2a. 429 retry succeeds on 3rd call
+                out_buf = io.StringIO()
+                err_buf = io.StringIO()
+                with mock.patch.object(sys, "stdout", out_buf), mock.patch.object(sys, "stderr", err_buf):
+                    rc = n.cmd_pro_exec(types.SimpleNamespace(
+                        model="Qwen/Qwen3.8-27B", prompt="hi", input_file=None, system=None,
+                        stream=True, json_out=False, e2ee=False, timeout=10, max_retries=3,
+                        reasoning_effort=None, max_tokens=None, show_reasoning=False,
+                    ))
+                self.assertEqual(rc, 0)
+                self.assertEqual(state["calls"], 3)
+                self.assertIn("RECOVERED", out_buf.getvalue())
+                self.assertIn("HTTP 429", err_buf.getvalue())
+
+                # 2b. reasoning_effort rejected with 400 -> stripped and retried
+                state["mode"] = "effort400"
+                state["calls"] = 0
+                state["bodies"] = []
+                out_buf = io.StringIO()
+                err_buf = io.StringIO()
+                with mock.patch.object(sys, "stdout", out_buf), mock.patch.object(sys, "stderr", err_buf):
+                    rc = n.cmd_pro_exec(types.SimpleNamespace(
+                        model="anthropic/claude-haiku-5-5", prompt="hi", input_file=None, system=None,
+                        stream=True, json_out=False, e2ee=False, timeout=10, max_retries=1,
+                        reasoning_effort="low", max_tokens=None, show_reasoning=False,
+                    ))
+                self.assertEqual(rc, 0)
+                self.assertEqual(state["calls"], 2)
+                self.assertIn("reasoning_effort", state["bodies"][0])
+                self.assertNotIn("reasoning_effort", state["bodies"][1])
+                self.assertIn("STRIPPED_OK", out_buf.getvalue())
+
+                # 2c. Empty SSE stream exits non-zero (never silently 0)
+                state["mode"] = "empty_sse"
+                state["calls"] = 0
+                err_buf = io.StringIO()
+                with mock.patch.object(sys, "stderr", err_buf):
+                    with self.assertRaises(SystemExit) as ctx:
+                        n.cmd_pro_exec(types.SimpleNamespace(
+                            model="anthropic/claude-haiku-5-5", prompt="hi", input_file=None, system=None,
+                            stream=True, json_out=False, e2ee=False, timeout=10, max_retries=0,
+                            reasoning_effort=None, max_tokens=None, show_reasoning=False,
+                        ))
+                self.assertEqual(ctx.exception.code, 1)
+                self.assertIn("returned empty content", err_buf.getvalue())
+                self.assertIn("finish_reason=stop", err_buf.getvalue())
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
     def test_pro_benchmark_mock_gateway(self):
         class MockBenchmarkGateway(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args, **kwargs):
