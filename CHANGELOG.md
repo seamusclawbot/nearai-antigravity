@@ -4,6 +4,20 @@ All notable changes to `nearai-antigravity` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-05
+
+### Added
+- **Opt-in E2EE v4 Support (`[e2ee]` extra):** Added optional `verifiers/e2ee.py` transport adapter backed by `nearai-inference-sdk>=0.4.0` (Python 3.12+), keeping core `nearai_agy.py` stdlib-only. Pass `--e2ee` (or set `"e2ee": true` in a profile) on `run`, `pro exec`, or `smoke-test` to transparently encrypt full request/response bodies and SSE streams to NEAR-hosted TEE enclaves.
+- **Live `smoke-test` Subcommand:** Added `./nearai_agy.py smoke-test` to validate context-budget config, SSE streaming, and tool-calling end-to-end through `GatewayProxy` (with optional `--e2ee`).
+- **Opt-in Proxy Debug Logging:** Added `--debug-proxy` / `--proxy-log <file>` (and `NEARAI_PROXY_DEBUG=1` / `NEARAI_PROXY_LOG`) for secret-redacted JSONL request/error diagnostics in `GatewayProxy`.
+- **GPT-6.2 & Updated Catalog Models:** Added `openai/gpt-6.2-astra` and `openai/gpt-6.2-sol` to `profiles/frontier.json` and `nearai-general`, and replaced retired `anthropic/claude-sonnet-4-5` / `google/gemini-3.5-flash` with `anthropic/claude-sonnet-5-5` / `google/gemini-3.8-flash`.
+
+### Fixed
+- **Zero-Token Context Budget Crash (`ErrNoMessagesFit`):** Clamped `maxOutputTokens` below `maxTokens` in `sync_custom_models()` / `sync_jetski_state()` and flagged zero-budget entries in `validate_custom_models_configured()` (fixing `z-ai/glm-5.3-flash`, which reported `max_output == context_length`).
+- **`GatewayProxy` SSE Buffering & Effort Retry:** Switched SSE forwarding from blocking `resp.read(4096)` to immediate `resp.read1(4096)` flushing, and added automatic HTTP 400 `reasoning_effort` strip/inject retry with per-session model caching.
+- **Profile Reliability (`lite` & `qwen`):** Enforced `tools_only: true` in `profiles/qwen.json` (dropping `Qwen/Qwen3-VL-30B-A3B-Instruct`, which fails tool calling) and set explicit default model/tiers in `profiles/lite.json` (`openai/gpt-5-nano`).
+- **`pro exec` Reasoning Streams:** Increased default timeout to 120s, handled `reasoning_content` deltas (`--show-reasoning`), and improved token accounting.
+
 ## [1.0.0] - 2026-11-25
 
 Initial public release.

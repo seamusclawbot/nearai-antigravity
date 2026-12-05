@@ -3,10 +3,20 @@
   "select": {
     "tools_only": true
   },
+  "include": [
+    "openai/gpt-5-nano",
+    "openai/gpt-5.6-luna",
+    "google/gemini-2.5-flash-lite"
+  ],
   "sort": "cheap",
   "count": 8,
+  "tiers": {
+    "pro": "openai/gpt-5.6-luna",
+    "flash": "openai/gpt-5-nano",
+    "flash_lite": "google/gemini-2.5-flash-lite"
+  },
   "launch": {
-    "model": ""
+    "model": "openai/gpt-5-nano"
   },
   "probe": {
     "drop_failures": true

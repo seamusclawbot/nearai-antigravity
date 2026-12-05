@@ -13,6 +13,9 @@ The implementation therefore uses conservative provider classification and evide
 - Treat `vllm`, `chutes`, and `tinfoil` as recognized provider classes, not cryptographic proof. Unknown, legacy, and external providers are excluded from TEE-only selection.
 - Use ordinary profiles for ordinary routing. Use `profiles/private.json` only when the fail-closed attestation workflow is understood and acceptable.
 - Review generated launchers and settings changes before running an agent over sensitive repositories.
+- **Opt-in E2EE v4:** For NEAR-hosted TEE models (e.g. `Qwen/Qwen3.8-27B`), install the optional `[e2ee]` extra (`pip install 'nearai-antigravity[e2ee]'`, Python 3.12+) and pass `--e2ee` to `run`, `pro exec`, or `smoke-test` to encrypt the full request and response body between `GatewayProxy` and the enclave using NEAR AI's `nearai-inference-sdk>=0.4.0`. Keep it disabled for external partner models (OpenAI/Anthropic/Google) that do not run inside NEAR-hosted TEEs.
+- **Companion microVM isolation (`nearai-red-sandbox`):** When auditing untrusted repositories or running security experiments with `nearai-uncensored` / `nearai-redteam`, consider running untrusted code inside NEAR AI's standalone [`nearai-red-sandbox`](https://github.com/nearai/nearai-red-sandbox) (disposable Linux microVM for macOS Apple Silicon and Windows, network disabled by default, credentials kept on the host).
+- **Proxy diagnostics:** Pass `--debug-proxy` or `--proxy-log <file>` to log secret-redacted request/status/latency JSONL records without capturing API keys, session tokens, or prompt bodies.
 
 ## Incident response
 

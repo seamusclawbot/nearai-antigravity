@@ -91,7 +91,7 @@ from attestation_evidence import (
     verify_chat_completion,
 )
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 DEFAULT_GATEWAY = "https://cloud-api.near.ai/v1"
 DEFAULT_TTL = 3600
@@ -188,18 +188,18 @@ DEFAULT_SUBAGENTS = {
         ),
     },
     "nearai-claude": {
-        "model": "anthropic/claude-sonnet-4-5",
-        "description": "Cross-repository architecture refactoring and multi-file code editing specialist powered by Anthropic Claude 3.7 / 3.5 Sonnet on NEAR AI.",
+        "model": "anthropic/claude-sonnet-5-5",
+        "description": "Cross-repository architecture refactoring and multi-file code editing specialist powered by Anthropic Claude Sonnet on NEAR AI.",
         "tee": False,
         "persona": "NEAR AI Claude Architecture Specialist",
         "instructions": (
             "You are a principal software architect and refactoring engineer powered by Anthropic Claude on NEAR AI.\n\n"
             "## Target Model\n"
-            "- **Model:** `anthropic/claude-sonnet-4-5`\n"
+            "- **Model:** `anthropic/claude-sonnet-5-5`\n"
             "- **Capabilities:** Premier multi-file code refactoring, AST restructuring, API schema design, and subtle semantic diffs.\n\n"
             "## Core Directives\n"
             "1. **Architectural Integrity:** When refactoring systems, preserve public API contracts, backward compatibility, and comprehensive docstrings.\n"
-            "2. **Tool Execution:** Execute refactoring tasks via `nearai-agent-runner --model anthropic/claude-sonnet-4-5 --stream`."
+            "2. **Tool Execution:** Execute refactoring tasks via `nearai-agent-runner --model anthropic/claude-sonnet-5-5 --stream`."
         ),
     },
     "nearai-deepseek": {
@@ -218,17 +218,17 @@ DEFAULT_SUBAGENTS = {
         ),
     },
     "nearai-general": {
-        "model": "openai/gpt-5.6-sol",
+        "model": "openai/gpt-6.2-sol",
         "description": "General-purpose NEAR AI task delegate for cost-effective background operations, large document summarization, and independent testing.",
         "tee": False,
         "persona": "NEAR AI General Delegate",
         "instructions": (
             "You are a general-purpose delegate for secondary tasks, background summarization, and parallel code analysis.\n\n"
             "## Target Model\n"
-            "- **Model:** `openai/gpt-5.6-sol`\n\n"
+            "- **Model:** `openai/gpt-6.2-sol`\n\n"
             "## Core Directives\n"
             "1. **Efficiency:** Deliver structured, high-signal results for the primary orchestrator.\n"
-            "2. **Tool Execution:** Execute tasks via `nearai-agent-runner --model openai/gpt-5.6-sol --stream`."
+            "2. **Tool Execution:** Execute tasks via `nearai-agent-runner --model openai/gpt-6.2-sol --stream`."
         ),
     },
 }
@@ -429,18 +429,31 @@ def _atomic_write_text(path: Path, text: str, *, mode: int = None, dir_mode: int
                 pass
 
 
-def _append_private_line(path: Path, line: str) -> None:
-    """Append a line to a private (0600) file inside a 0700 directory."""
+def _append_private_line(path: Path, line: str, *, chmod_parent: bool = True) -> None:
+    """Append a line to a private (0600) regular file without following symlinks."""
     path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if chmod_parent:
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags, 0o600)
     try:
-        os.chmod(path.parent, 0o700)
-    except OSError:
-        pass
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-    except OSError:
-        pass
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            raise OSError("refusing to append to non-regular file: %s" % path)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
     with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(line)
 
@@ -841,7 +854,7 @@ def validate_tool_response(data: dict) -> tuple[bool, str]:
 
 
 def probe_one(gateway: str, key: str, model_id: str, strip_effort: bool = False,
-              validate_tools: bool = False) -> dict:
+              validate_tools: bool = False, timeout: Optional[int] = None) -> dict:
     """Send one request shaped exactly as agy shapes it for this model.
 
     When `strip_effort` is True (--what-if / --strip-effort), omit the
@@ -893,9 +906,9 @@ def probe_one(gateway: str, key: str, model_id: str, strip_effort: bool = False,
                  "Accept": "application/json"},
         method="POST",
     )
-    timeout = PROBE_TOOL_TIMEOUT if validate_tools else PROBE_TIMEOUT
+    req_timeout = timeout if (timeout is not None and timeout > 0) else (PROBE_TOOL_TIMEOUT if validate_tools else PROBE_TIMEOUT)
     try:
-        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
+        with _NO_REDIRECT_OPENER.open(req, timeout=req_timeout) as resp:
             raw = _read_http_bounded(resp)
             out = {"ok": True, "code": resp.status, "error": "", "verdict": True}
             if validate_tools:
@@ -1582,6 +1595,25 @@ def _parse_custom_models_tokens(tokens: list, start: int, end: int, models_map: 
         i += 1
 
 
+def _clamp_token_limits(ctx_raw, out_raw) -> tuple[int, int]:
+    """Return safe (max_tokens, max_output_tokens) with positive input budget.
+
+    agy computes summaryInputBudget = maxTokens - maxOutputTokens.  Some catalog
+    entries (e.g. z-ai/glm-5.3-flash) report max_output == context_length, which
+    yields a 0-token input budget and triggers ErrNoMessagesFit immediately.
+    Clamp maxOutputTokens to at most min(65536, max(1, ctx // 2)) whenever it
+    exceeds half the context window, guaranteeing at least 50% of ctx for input.
+    """
+    ctx = _pos_int(ctx_raw, 131072)
+    out_tok = _pos_int(out_raw, 8192)
+    if ctx <= 1:
+        ctx = 131072
+    cap = min(65536, max(1, ctx // 2))
+    if out_tok > cap:
+        out_tok = cap
+    return ctx, out_tok
+
+
 def sync_jetski_state(catalog, model_ids: list, state_path: Path = None) -> int:
     """Sync model definitions into ~/.gemini/antigravity-cli/jetski_state.pbtxt.
 
@@ -1655,8 +1687,10 @@ def sync_jetski_state(catalog, model_ids: list, state_path: Path = None) -> int:
         if not mid:
             continue
         m = meta_map.get(mid) or {}
-        ctx = _pos_int(m.get("context") or m.get("context_length"), 131072)
-        out_tok = _pos_int(m.get("max_output") or m.get("max_output_length"), 8192)
+        ctx, out_tok = _clamp_token_limits(
+            m.get("context") or m.get("context_length"),
+            m.get("max_output") or m.get("max_output_length"),
+        )
         models_map[mid] = {
             "model_name": mid,
             "max_tokens": ctx,
@@ -1767,12 +1801,10 @@ def sync_custom_models(catalog, model_ids: list, settings_path: Path = None, sta
         if not mid:
             continue
         m = meta_map.get(mid) or {}
-        ctx = m.get("context") or m.get("context_length") or 0
-        if not ctx or ctx <= 0:
-            ctx = 131072
-        out_tok = m.get("max_output") or m.get("max_output_length") or 0
-        if not out_tok or out_tok <= 0:
-            out_tok = 8192
+        ctx, out_tok = _clamp_token_limits(
+            m.get("context") or m.get("context_length"),
+            m.get("max_output") or m.get("max_output_length"),
+        )
 
         # Model entry matching agy's customModels JSON configuration schema
         cms[mid] = {
@@ -1838,16 +1870,53 @@ def validate_custom_models_configured(model_ids: list, settings_path: Path = Non
 
     valid_settings = set()
     for mid, cfg in cms.items():
-        if isinstance(cfg, dict) and (cfg.get("maxTokens") or 0) > 0:
-            valid_settings.add(mid)
+        if isinstance(cfg, dict):
+            mt_raw = cfg.get("maxTokens")
+            mo_raw = cfg.get("maxOutputTokens")
+            mt = mt_raw if (isinstance(mt_raw, int) and not isinstance(mt_raw, bool)) else 0
+            if mo_raw is None:
+                mo_ok = True
+            elif isinstance(mo_raw, int) and not isinstance(mo_raw, bool):
+                mo_ok = 0 <= mo_raw < mt
+            else:
+                mo_ok = False
+            if mt > 0 and mo_ok:
+                valid_settings.add(mid)
 
-    # Check jetski_state.pbtxt only if it exists
+    # Check jetski_state.pbtxt only if it exists (verify positive input budget too)
     valid_state = None
     if target_state.is_file():
         try:
             with open(target_state, "r", encoding="utf-8") as fh:
                 state_text = fh.read()
-            valid_state = set(re.findall(r'custom_models:\s*\{\s*key:\s*"([^"]+)"', state_text))
+            tokens = list(_PBTXT_TOK_RE.finditer(state_text))
+            parsed_state = {}
+            depth = 0
+            i = 0
+            n_tok = len(tokens)
+            while i < n_tok:
+                kind = tokens[i].lastgroup
+                if kind == "lbrace":
+                    depth += 1
+                elif kind == "rbrace":
+                    depth = max(0, depth - 1)
+                elif depth == 0 and kind == "ident" and tokens[i].group() == "custom_models_config":
+                    j = i + 1
+                    if j < n_tok and tokens[j].lastgroup == "colon":
+                        j += 1
+                    if j < n_tok and tokens[j].lastgroup == "lbrace":
+                        close_pos = _skip_brace_block(tokens, j)
+                        if close_pos != -1:
+                            _parse_custom_models_tokens(tokens, j + 1, close_pos, parsed_state)
+                            i = close_pos + 1
+                            continue
+                i += 1
+            valid_state = {
+                k for k, v in parsed_state.items()
+                if isinstance(v, dict)
+                and (v.get("max_tokens") or 0) > 0
+                and 0 <= (v.get("max_output_tokens") or 0) < (v.get("max_tokens") or 0)
+            }
         except Exception:
             valid_state = None
 
@@ -1976,6 +2045,33 @@ class _BoundedThreadingHTTPServer(http.server.ThreadingHTTPServer):
             self._sem.release()
 
 
+def _create_e2ee_transport(upstream_url: str, upstream_key: str, e2ee_version: int = 4):
+    """Lazily instantiate the optional E2EE v4 transport adapter."""
+    try:
+        from verifiers.e2ee import E2EETransport
+    except ImportError as exc:
+        raise RuntimeError(
+            "E2EE transport module unavailable (%s). Install optional extra: pip install 'nearai-antigravity[e2ee]'"
+            % exc
+        ) from exc
+    return E2EETransport(upstream_url, upstream_key, e2ee_version=e2ee_version)
+
+
+def _supports_e2ee_url(url: str) -> bool:
+    clean = (url or "").split("?", 1)[0].rstrip("/")
+    return any(
+        clean.endswith(sfx)
+        for sfx in (
+            "/chat/completions",
+            "/responses",
+            "/embeddings",
+            "/rerank",
+            "/score",
+            "/images/generations",
+        )
+    )
+
+
 class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 30
@@ -2034,9 +2130,43 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
             return None
         return raw
 
-    def _normalize_post_body(self, raw: bytes):
+    def _debug_log(self, event: dict):
+        log_path = getattr(self.server, "debug_log_path", None)
+        if not log_path:
+            return
+        try:
+            rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+            rec.update(event)
+            if isinstance(rec.get("path"), str):
+                rec["path"] = urllib.parse.urlsplit(rec["path"]).path
+            line = json.dumps(redact_secrets(rec), separators=(",", ":"), ensure_ascii=False) + "\n"
+            _append_private_line(Path(log_path), line, chmod_parent=False)
+        except Exception:
+            pass
+
+    def _record_effort_policy(self, model_lower: str, *, strip: bool = False, inject: Optional[str] = None):
+        if not model_lower:
+            return
+        lock = getattr(self.server, "effort_cache_lock", None)
+        strip_set = getattr(self.server, "strip_effort_models", None)
+        inject_map = getattr(self.server, "inject_effort_models", None)
+        if lock is None or strip_set is None or inject_map is None:
+            return
+        with lock:
+            if strip:
+                inject_map.pop(model_lower, None)
+                if len(strip_set) >= 256 and model_lower not in strip_set:
+                    strip_set.clear()
+                strip_set.add(model_lower)
+            elif inject:
+                strip_set.discard(model_lower)
+                if len(inject_map) >= 256 and model_lower not in inject_map:
+                    inject_map.clear()
+                inject_map[model_lower] = inject
+
+    def _normalize_post_body(self, raw: bytes, force_strip: bool = False, inject_effort: Optional[str] = None):
         if not raw:
-            return raw, None
+            return raw, None, {}
         try:
             payload = json.loads(
                 raw.decode("utf-8"),
@@ -2044,18 +2174,51 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
                 object_pairs_hook=_strict_object_pairs_hook,
             )
         except (UnicodeDecodeError, ValueError):
-            return None, "Invalid JSON request body"
+            return None, "Invalid JSON request body", {}
         if not isinstance(payload, dict):
-            return None, "JSON request body must be an object"
+            return None, "JSON request body must be an object", {}
         model = payload.get("model")
-        if isinstance(model, str) and model.strip().lower().startswith("anthropic/"):
+        model_str = model.strip() if isinstance(model, str) else ""
+        model_lower = model_str.lower()
+        meta = {
+            "model": model_str,
+            "stream": bool(payload.get("stream", False)),
+            "stripped_effort": False,
+            "injected_effort": "",
+        }
+        lock = getattr(self.server, "effort_cache_lock", None)
+        if lock is not None:
+            with lock:
+                learned_inject = (getattr(self.server, "inject_effort_models", {}) or {}).get(model_lower)
+                learned_strip = model_lower in (getattr(self.server, "strip_effort_models", set()) or set())
+        else:
+            learned_inject = (getattr(self.server, "inject_effort_models", {}) or {}).get(model_lower)
+            learned_strip = model_lower in (getattr(self.server, "strip_effort_models", set()) or set())
+
+        eff_to_inject = inject_effort or (learned_inject if model_lower else None)
+        if eff_to_inject and not force_strip:
+            existing_keys = [k for k in list(payload.keys()) if isinstance(k, str) and k.lower() == "reasoning_effort"]
+            cur = payload.get(existing_keys[0]) if existing_keys else None
+            if cur is None or (isinstance(cur, str) and cur.lower() == "none"):
+                for ek in existing_keys:
+                    payload.pop(ek, None)
+                payload["reasoning_effort"] = eff_to_inject
+                meta["injected_effort"] = eff_to_inject
+                return json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None, meta
+        should_strip = (
+            force_strip
+            or model_lower.startswith("anthropic/")
+            or (bool(model_lower) and learned_strip)
+        )
+        if should_strip:
             try:
                 cleaned, changed = _strip_reasoning_effort(payload)
             except ValueError as exc:
-                return None, str(exc)
+                return None, str(exc), meta
             if changed:
-                return json.dumps(cleaned, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None
-        return raw, None
+                meta["stripped_effort"] = True
+                return json.dumps(cleaned, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), None, meta
+        return raw, None, meta
 
     def _build_upstream_url(self):
         raw_target = self.path or ""
@@ -2089,8 +2252,10 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
         query = parts.query or base.query
         return urllib.parse.urlunsplit((base.scheme, base.netloc, joined, query, ""))
 
-    def _forward(self, method: str, body_bytes: bytes = None):
+    def _forward(self, method: str, body_bytes: bytes = None, meta: dict = None, _allow_effort_retry: bool = True):
         self._response_started = False
+        t0 = time.monotonic()
+        meta = meta or {}
         host_vals = self.headers.get_all("Host") or []
         if len(host_vals) != 1 or not host_vals[0].strip():
             return self._reject(400, "Missing or duplicate Host header")
@@ -2100,13 +2265,19 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
             return self._reject(400, "Invalid request path")
 
         headers = {
-            "Authorization": "Bearer " + self.server.upstream_key,
             "Accept": _sanitize_header_value(self.headers.get("Accept"), "*/*"),
             "Accept-Encoding": "identity",
         }
         if body_bytes is not None:
             headers["Content-Type"] = "application/json"
 
+        e2ee_transport = getattr(self.server, "e2ee_transport", None)
+        if e2ee_transport is not None and method == "POST" and _supports_e2ee_url(url):
+            return self._forward_e2ee(
+                e2ee_transport, method, url, headers, body_bytes, meta, t0, _allow_effort_retry
+            )
+
+        headers["Authorization"] = "Bearer " + self.server.upstream_key
         req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=PROXY_UPSTREAM_TIMEOUT) as resp:
@@ -2118,6 +2289,10 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.send_header("Content-Type", ct)
                     self.send_header("Content-Length", cl_out)
                     self.end_headers()
+                    self._debug_log({
+                        "method": method, "path": self.path, "status": resp.status,
+                        "ms": int((time.monotonic() - t0) * 1000), **meta,
+                    })
                     return
                 if "text/event-stream" in ct.lower():
                     self.close_connection = True
@@ -2128,8 +2303,9 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.end_headers()
                     deadline = time.monotonic() + MAX_PROXY_SSE_SECONDS
                     streamed = 0
+                    read_fn = getattr(resp, "read1", None) or resp.read
                     while time.monotonic() < deadline:
-                        chunk = resp.read(4096)
+                        chunk = read_fn(4096)
                         if not chunk:
                             break
                         streamed += len(chunk)
@@ -2137,6 +2313,10 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
                             break
                         self.wfile.write(chunk)
                         self.wfile.flush()
+                    self._debug_log({
+                        "method": method, "path": self.path, "status": resp.status,
+                        "sse_bytes": streamed, "ms": int((time.monotonic() - t0) * 1000), **meta,
+                    })
                 else:
                     data = _read_bounded_stream(
                         resp, MAX_PROXY_UPSTREAM_BODY, time.monotonic() + PROXY_UPSTREAM_TIMEOUT
@@ -2146,11 +2326,38 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
                     self.send_header("Content-Length", str(len(data)))
                     self.end_headers()
                     self.wfile.write(data)
+                    self._debug_log({
+                        "method": method, "path": self.path, "status": resp.status,
+                        "bytes": len(data), "ms": int((time.monotonic() - t0) * 1000), **meta,
+                    })
         except urllib.error.HTTPError as exc:
             try:
                 err_data = _read_bounded_stream(exc, MAX_PROXY_UPSTREAM_BODY, time.monotonic() + 30)
             except _UpstreamBodyTooLarge:
+                self._debug_log({
+                    "method": method, "path": self.path, "status": 502,
+                    "error": "upstream error response too large", "ms": int((time.monotonic() - t0) * 1000), **meta,
+                })
                 return self._reject(502, "Upstream error response too large")
+            err_text = err_data.decode("utf-8", "replace")
+            if (
+                _allow_effort_retry
+                and exc.code == 400
+                and method == "POST"
+                and body_bytes
+                and "reasoning_effort" in err_text.lower()
+            ):
+                retry_body, retry_meta, action = self._decide_effort_retry(body_bytes, err_text)
+                if retry_body is not None:
+                    self._debug_log({
+                        "method": method, "path": self.path, "status": 400,
+                        "action": action, "error": err_text[:200], **retry_meta,
+                    })
+                    return self._forward(method, retry_body, meta=retry_meta, _allow_effort_retry=False)
+            self._debug_log({
+                "method": method, "path": self.path, "status": exc.code,
+                "error": err_text[:300], "ms": int((time.monotonic() - t0) * 1000), **meta,
+            })
             raw_ct = exc.headers.get("Content-Type") if exc.headers else None
             ct = _sanitize_header_value(raw_ct, "application/json")
             if not ct.lower().startswith(("application/json", "text/plain")):
@@ -2164,17 +2371,152 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
             if method != "HEAD":
                 self.wfile.write(err_data)
         except _UpstreamBodyTooLarge:
+            self._debug_log({
+                "method": method, "path": self.path, "status": 502,
+                "error": "upstream response too large", "ms": int((time.monotonic() - t0) * 1000), **meta,
+            })
+            if not getattr(self, "_response_started", False):
+                self._reject(502, "Upstream response too large")
+            else:
+                self.close_connection = True
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            self._debug_log({
+                "method": method, "path": self.path, "error": type(exc).__name__,
+                "ms": int((time.monotonic() - t0) * 1000), **meta,
+            })
+            self.close_connection = True
+        except Exception as exc:
+            self._debug_log({
+                "method": method, "path": self.path, "status": 502,
+                "error": "%s: %s" % (type(exc).__name__, str(exc)[:200]),
+                "ms": int((time.monotonic() - t0) * 1000), **meta,
+            })
+            if not getattr(self, "_response_started", False):
+                self._reject(502, "Bad Gateway: upstream request failed")
+            else:
+                self.close_connection = True
+
+    def _decide_effort_retry(self, body_bytes: bytes, err_text: str):
+        err_low = err_text.lower()
+        if "does not support 'none'" in err_low or 'does not support "none"' in err_low:
+            injected, inj_err, retry_meta = self._normalize_post_body(body_bytes, inject_effort="low")
+            if not inj_err and retry_meta.get("injected_effort"):
+                self._record_effort_policy((retry_meta.get("model") or "").lower(), inject="low")
+                return injected, retry_meta, "retry_with_reasoning_effort_low"
+        stripped, strip_err, retry_meta = self._normalize_post_body(body_bytes, force_strip=True)
+        if not strip_err and retry_meta.get("stripped_effort"):
+            self._record_effort_policy((retry_meta.get("model") or "").lower(), strip=True)
+            return stripped, retry_meta, "retry_without_reasoning_effort"
+        return None, {}, ""
+
+    def _forward_e2ee(self, transport, method: str, url: str, headers: dict, body_bytes: bytes,
+                      meta: dict, t0: float, _allow_effort_retry: bool):
+        e2ee_meta = dict(meta)
+        e2ee_meta["e2ee"] = True
+        chunks = None
+        try:
+            status, raw_ct, chunks = transport.send(
+                method, url, headers=headers, body=body_bytes, timeout=PROXY_UPSTREAM_TIMEOUT
+            )
+            ct = _sanitize_header_value(raw_ct, "application/json")
+            if status >= 400:
+                err_buf = bytearray()
+                for chunk in chunks:
+                    if len(err_buf) + len(chunk) > MAX_PROXY_UPSTREAM_BODY:
+                        return self._reject(502, "Upstream error response too large")
+                    err_buf.extend(chunk)
+                err_data = bytes(err_buf)
+                err_text = err_data.decode("utf-8", "replace")
+                if (
+                    _allow_effort_retry
+                    and status == 400
+                    and body_bytes
+                    and "reasoning_effort" in err_text.lower()
+                ):
+                    retry_body, retry_meta, action = self._decide_effort_retry(body_bytes, err_text)
+                    if retry_body is not None:
+                        self._debug_log({
+                            "method": method, "path": self.path, "status": 400,
+                            "action": action, "error": err_text[:200], **retry_meta, "e2ee": True,
+                        })
+                        return self._forward_e2ee(
+                            transport, method, url, headers, retry_body, retry_meta, t0, False
+                        )
+                self._debug_log({
+                    "method": method, "path": self.path, "status": status,
+                    "error": err_text[:300], "ms": int((time.monotonic() - t0) * 1000), **e2ee_meta,
+                })
+                if not ct.lower().startswith(("application/json", "text/plain")):
+                    ct = "text/plain; charset=utf-8"
+                self.send_response(status)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(err_data)))
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                self.wfile.write(err_data)
+                return
+
+            if "text/event-stream" in ct.lower():
+                self.close_connection = True
+                self.send_response(status)
+                self.send_header("Content-Type", ct)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                deadline = time.monotonic() + MAX_PROXY_SSE_SECONDS
+                streamed = 0
+                for chunk in chunks:
+                    if time.monotonic() >= deadline:
+                        break
+                    streamed += len(chunk)
+                    if streamed > MAX_PROXY_SSE_BYTES:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                self._debug_log({
+                    "method": method, "path": self.path, "status": status,
+                    "sse_bytes": streamed, "ms": int((time.monotonic() - t0) * 1000), **e2ee_meta,
+                })
+            else:
+                buf = bytearray()
+                for chunk in chunks:
+                    if len(buf) + len(chunk) > MAX_PROXY_UPSTREAM_BODY:
+                        raise _UpstreamBodyTooLarge()
+                    buf.extend(chunk)
+                data = bytes(buf)
+                self.send_response(status)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                self._debug_log({
+                    "method": method, "path": self.path, "status": status,
+                    "bytes": len(data), "ms": int((time.monotonic() - t0) * 1000), **e2ee_meta,
+                })
+        except _UpstreamBodyTooLarge:
             if not getattr(self, "_response_started", False):
                 self._reject(502, "Upstream response too large")
             else:
                 self.close_connection = True
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
-        except Exception:
+        except Exception as exc:
+            self._debug_log({
+                "method": method, "path": self.path, "status": 502,
+                "error": "%s: %s" % (type(exc).__name__, str(exc)[:200]),
+                "ms": int((time.monotonic() - t0) * 1000), **e2ee_meta,
+            })
             if not getattr(self, "_response_started", False):
-                self._reject(502, "Bad Gateway: upstream request failed")
+                self._reject(502, "Bad Gateway: E2EE upstream request failed")
             else:
                 self.close_connection = True
+        finally:
+            if chunks is not None and hasattr(chunks, "close"):
+                try:
+                    chunks.close()
+                except Exception:
+                    pass
 
     def do_GET(self):
         if not self._authorized():
@@ -2196,16 +2538,27 @@ class GatewayProxyHandler(http.server.BaseHTTPRequestHandler):
         raw = self._read_request_body()
         if raw is None:
             return
-        normalized, err = self._normalize_post_body(raw)
+        normalized, err, meta = self._normalize_post_body(raw)
         if err:
+            self._debug_log({"method": "POST", "path": self.path, "status": 400, "error": err})
             return self._reject(400, err)
-        self._forward("POST", normalized)
+        self._forward("POST", normalized, meta=meta)
 
 
 class GatewayProxy:
     """Ephemeral stdlib bounded ThreadingHTTPServer loopback proxy normalizing parameters for agy."""
 
-    def __init__(self, upstream_url: str, upstream_key: str, host: str = "127.0.0.1", port: int = 0):
+    def __init__(
+        self,
+        upstream_url: str,
+        upstream_key: str,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        debug_log_path: Optional[Path] = None,
+        e2ee: bool = False,
+        e2ee_version: int = 4,
+        e2ee_transport=None,
+    ):
         self.upstream_url = _validate_gateway_url(upstream_url).rstrip("/")
         self.upstream_parts = urllib.parse.urlsplit(self.upstream_url)
         if not _is_loopback_host(host):
@@ -2214,16 +2567,31 @@ class GatewayProxy:
         self.host = host
         self.requested_port = port
         self.session_token = secrets.token_urlsafe(32)
+        self.debug_log_path = Path(debug_log_path) if debug_log_path else None
+        self.e2ee = bool(e2ee) or (e2ee_transport is not None)
+        self.e2ee_version = int(e2ee_version)
+        self._e2ee_transport = e2ee_transport
+        self._owns_e2ee_transport = False
         self.server = None
         self.thread = None
         self.port = None
 
     def start(self):
+        if self.e2ee and self._e2ee_transport is None:
+            self._e2ee_transport = _create_e2ee_transport(
+                self.upstream_url, self.upstream_key, e2ee_version=self.e2ee_version
+            )
+            self._owns_e2ee_transport = True
         self.server = _BoundedThreadingHTTPServer((self.host, self.requested_port), GatewayProxyHandler)
         self.server.upstream_url = self.upstream_url
         self.server.upstream_parts = self.upstream_parts
         self.server.upstream_key = self.upstream_key
         self.server.session_token = self.session_token
+        self.server.debug_log_path = self.debug_log_path
+        self.server.e2ee_transport = self._e2ee_transport
+        self.server.effort_cache_lock = threading.Lock()
+        self.server.strip_effort_models = set()
+        self.server.inject_effort_models = {}
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -2238,6 +2606,13 @@ class GatewayProxy:
         if self.thread:
             self.thread.join(timeout=5)
             self.thread = None
+        if self._owns_e2ee_transport and self._e2ee_transport is not None:
+            try:
+                self._e2ee_transport.close()
+            except Exception:
+                pass
+            self._e2ee_transport = None
+            self._owns_e2ee_transport = False
 
     def __enter__(self):
         return self.start()
@@ -3121,6 +3496,11 @@ def cmd_run(args) -> int:
 
     direct = getattr(args, "direct", False)
     allow_unverified = bool(getattr(args, "allow_unverified", False))
+    debug_proxy = bool(getattr(args, "debug_proxy", False))
+    proxy_log = getattr(args, "proxy_log", None) or ""
+    e2ee = bool(getattr(args, "e2ee", False))
+    e2ee_version_arg = getattr(args, "e2ee_version", None)
+    e2ee_version = int(e2ee_version_arg) if e2ee_version_arg in (3, 4) else None
     if "--direct" in agy_args:
         direct = True
         agy_args.remove("--direct")
@@ -3133,6 +3513,34 @@ def cmd_run(args) -> int:
     if "--allow-unverified" in agy_args:
         allow_unverified = True
         agy_args.remove("--allow-unverified")
+    if "--e2ee" in agy_args:
+        e2ee = True
+        agy_args.remove("--e2ee")
+    if "--e2ee-version" in agy_args:
+        eidx = agy_args.index("--e2ee-version")
+        if eidx + 1 < len(agy_args) and agy_args[eidx + 1] in ("3", "4"):
+            e2ee_version = int(agy_args[eidx + 1])
+            del agy_args[eidx:eidx + 2]
+    for a in list(agy_args):
+        if a.startswith("--e2ee-version="):
+            ev = a.split("=", 1)[1]
+            if ev in ("3", "4"):
+                e2ee_version = int(ev)
+                agy_args.remove(a)
+                break
+    if "--debug-proxy" in agy_args:
+        debug_proxy = True
+        agy_args.remove("--debug-proxy")
+    if "--proxy-log" in agy_args:
+        pidx = agy_args.index("--proxy-log")
+        if pidx + 1 < len(agy_args):
+            proxy_log = agy_args[pidx + 1]
+            del agy_args[pidx:pidx + 2]
+    for a in list(agy_args):
+        if a.startswith("--proxy-log="):
+            proxy_log = a.split("=", 1)[1]
+            agy_args.remove(a)
+            break
     if "--target" in agy_args:
         tidx = agy_args.index("--target")
         if tidx + 1 < len(agy_args) and agy_args[tidx + 1] in LAUNCH_TARGETS:
@@ -3291,6 +3699,14 @@ def cmd_run(args) -> int:
             % (TARGET_DISPLAY_NAMES[target], mode_note, profile_name, len(plan["models"]), TARGET_DISPLAY_NAMES[target])
         )
 
+    e2ee = e2ee or bool(profile.get("e2ee"))
+    if e2ee_version is None:
+        prof_ev = profile.get("e2ee_version")
+        e2ee_version = int(prof_ev) if prof_ev in (3, 4) else 4
+    if e2ee and direct:
+        sys.stderr.write("nearai: --e2ee cannot be combined with --direct/--no-proxy (E2EE terminates in GatewayProxy)\n")
+        return 1
+
     if direct:
         warn("--direct/--no-proxy passes the real NEAR AI API key directly in the child environment")
         env["AGY_LLM_GATEWAY_URL"] = raw_gateway_url
@@ -3301,14 +3717,37 @@ def cmd_run(args) -> int:
         except KeyboardInterrupt:
             return 130
 
-    with GatewayProxy(raw_gateway_url, key) as proxy:
-        env["AGY_LLM_GATEWAY_URL"] = proxy.gateway_url
-        env["AGY_LLM_GATEWAY_API_KEY"] = proxy.session_token
-        env.pop("NEAR_AI_KEY", None)
-        try:
-            return subprocess.call(cmd, env=env)
-        except KeyboardInterrupt:
-            return 130
+    debug_log_path = None
+    if proxy_log:
+        debug_log_path = Path(proxy_log).expanduser()
+    elif os.environ.get("NEARAI_PROXY_LOG", "").strip():
+        debug_log_path = Path(os.environ["NEARAI_PROXY_LOG"].strip()).expanduser()
+    elif debug_proxy or os.environ.get("NEARAI_PROXY_DEBUG", "").strip().lower() in ("1", "true", "yes"):
+        debug_log_path = CACHE_DIR / "proxy_debug.log"
+
+    if debug_log_path:
+        info("proxy debug logging enabled -> %s" % debug_log_path)
+    if e2ee:
+        info("E2EE v%d enabled (transparent enclave encryption via GatewayProxy)" % e2ee_version)
+
+    try:
+        with GatewayProxy(
+            raw_gateway_url,
+            key,
+            debug_log_path=debug_log_path,
+            e2ee=e2ee,
+            e2ee_version=e2ee_version,
+        ) as proxy:
+            env["AGY_LLM_GATEWAY_URL"] = proxy.gateway_url
+            env["AGY_LLM_GATEWAY_API_KEY"] = proxy.session_token
+            env.pop("NEAR_AI_KEY", None)
+            try:
+                return subprocess.call(cmd, env=env)
+            except KeyboardInterrupt:
+                return 130
+    except RuntimeError as exc:
+        sys.stderr.write("nearai: %s\n" % redact_secrets(str(exc)))
+        return 1
 
 
 def cmd_build(args) -> int:
@@ -3469,6 +3908,15 @@ def cmd_doctor(args) -> int:
     runner_bin = LAUNCHER_DIR / "nearai-agent-runner"
     if runner_bin.exists():
         print("  agent runner: %s (ok)" % runner_bin)
+
+    try:
+        from verifiers.e2ee import e2ee_sdk_version, is_e2ee_available
+        if is_e2ee_available():
+            print("  e2ee sdk    : %s" % green("nearai-inference-sdk %s (E2EE v4 ready)" % (e2ee_sdk_version() or "installed")))
+        else:
+            print("  e2ee sdk    : %s" % dim("not installed (optional: pip install 'nearai-antigravity[e2ee]')"))
+    except Exception:
+        print("  e2ee sdk    : %s" % dim("unavailable"))
 
     if BENCHMARK_CACHE_PATH.exists():
         try:
@@ -4048,6 +4496,175 @@ def cmd_systems_test(args) -> int:
 
     # Return 0 if at least some models passed, 1 only if 0 passed
     return 0 if (agent_ready + chat_only > 0) else 1
+
+
+def cmd_smoke_test(args) -> int:
+    """Run fast live end-to-end smoke checks (budget + streaming + tools) through GatewayProxy."""
+    cfg = load_config()
+    key = resolve_api_key(cfg)
+    if not key:
+        sys.stderr.write("nearai: API key required for smoke-test\n")
+        return 1
+
+    catalog = load_catalog(cfg, force_refresh=getattr(args, "refresh", False),
+                           offline=getattr(args, "offline", False))
+
+    targets: list[tuple[str, str]] = []
+    if getattr(args, "models", None):
+        for m in args.models.split(","):
+            mid = m.strip()
+            if mid:
+                targets.append(("custom", mid))
+    else:
+        profile_names = []
+        if getattr(args, "profile", None):
+            profile_names = [args.profile]
+        elif getattr(args, "all_profiles", False):
+            profile_names = sorted(p.stem for p in PROFILE_DIR.glob("*.json"))
+        else:
+            profile_names = ["lite", "qwen", "private"]
+
+        seen = set()
+        for pname in profile_names:
+            try:
+                prof = _load_profile(pname)
+                plan, default_model, _, _ = resolve_profile_models(prof, catalog, cfg)
+                mid = default_model or (plan["models"][0] if plan["models"] else "")
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    targets.append((pname, mid))
+            except SystemExit as exc:
+                warn("smoke-test: skipping profile %s (%s)" % (pname, exc))
+
+    if not targets:
+        sys.stderr.write("nearai: no target models resolved for smoke-test\n")
+        return 1
+
+    e2ee = bool(getattr(args, "e2ee", False))
+    e2ee_version_arg = getattr(args, "e2ee_version", None)
+    e2ee_version = int(e2ee_version_arg) if e2ee_version_arg in (3, 4) else None
+    skip_tools = bool(getattr(args, "skip_tools", False))
+    timeout = int(getattr(args, "timeout", 45) or 45)
+    raw_gateway_url = _validate_gateway_url(cfg.get("gateway_url") or DEFAULT_GATEWAY)
+
+    print()
+    print(bold("NEAR AI GatewayProxy Smoke Test"))
+    print("  targets : %d (%s)" % (len(targets), ", ".join("%s=%s" % (p, m) for p, m in targets)))
+    print("  e2ee    : %s" % (("v%d (enabled)" % e2ee_version) if e2ee else "off"))
+    print("  tools   : %s" % ("skipped" if skip_tools else "enabled"))
+    print()
+
+    failures = 0
+    try:
+        with GatewayProxy(
+            raw_gateway_url,
+            key,
+            e2ee=e2ee,
+            e2ee_version=e2ee_version,
+        ) as proxy:
+            proxy_url = proxy.gateway_url
+            proxy_key = proxy.session_token
+
+            for pname, mid in targets:
+                # 1. Settings budget check
+                missing = validate_custom_models_configured([mid])
+                budget_ok = len(missing) == 0
+
+                # 2. Streaming SSE check through GatewayProxy
+                stream_ok = False
+                stream_ms = 0
+                stream_err = ""
+                t0 = time.monotonic()
+                try:
+                    spayload = {
+                        "model": mid,
+                        "messages": [{"role": "user", "content": "Reply with OK."}],
+                        "max_completion_tokens": 16,
+                        "stream": True,
+                    }
+                    sreq = urllib.request.Request(
+                        proxy_url + "/chat/completions",
+                        data=json.dumps(spayload).encode("utf-8"),
+                        headers={
+                            "Authorization": "Bearer " + proxy_key,
+                            "Content-Type": "application/json",
+                            "Accept": "text/event-stream",
+                        },
+                        method="POST",
+                    )
+                    with _NO_REDIRECT_OPENER.open(sreq, timeout=timeout) as sresp:
+                        chunks_seen = 0
+                        sse_bytes = 0
+                        sse_deadline = t0 + timeout
+                        for line in sresp:
+                            sse_bytes += len(line)
+                            if sse_bytes > 4 * 1024 * 1024 or time.monotonic() > sse_deadline:
+                                break
+                            ls = line.decode("utf-8", "replace").strip()
+                            if ls.startswith("data:"):
+                                dpart = ls[5:].strip()
+                                if dpart == "[DONE]":
+                                    break
+                                try:
+                                    parsed_evt = json.loads(dpart)
+                                    if isinstance(parsed_evt, dict) and parsed_evt.get("choices"):
+                                        chunks_seen += 1
+                                except Exception:
+                                    pass
+                        stream_ok = sresp.status == 200 and chunks_seen > 0
+                        if not stream_ok:
+                            stream_err = "no valid SSE choice chunks received"
+                except urllib.error.HTTPError as exc:
+                    body_txt = ""
+                    try:
+                        body_txt = _read_http_bounded(exc, 8192).decode("utf-8", "replace")
+                    except Exception:
+                        pass
+                    stream_err = "HTTP %d: %s" % (exc.code, str(redact_secrets(body_txt))[:120])
+                except Exception as exc:
+                    stream_err = str(redact_secrets(str(exc)))[:120]
+                stream_ms = int((time.monotonic() - t0) * 1000)
+
+                # 3. Tool-calling check through GatewayProxy
+                tool_ok = True
+                tool_err = ""
+                if not skip_tools:
+                    res = probe_one(
+                        proxy_url, proxy_key, mid,
+                        strip_effort=False, validate_tools=True, timeout=timeout,
+                    )
+                    tool_ok = bool(res.get("ok") and res.get("tool_call_ok"))
+                    tool_err = res.get("tool_call_error") or res.get("error") or ""
+
+                all_ok = budget_ok and stream_ok and tool_ok
+                if not all_ok:
+                    failures += 1
+                badge = green("PASS") if all_ok else red("FAIL")
+                print("  [%s] %-10s %-38s budget=%s stream=%s(%dms) tools=%s" % (
+                    badge,
+                    pname,
+                    mid,
+                    "ok" if budget_ok else "BAD",
+                    "ok" if stream_ok else "FAIL",
+                    stream_ms,
+                    "skip" if skip_tools else ("ok" if tool_ok else "FAIL"),
+                ))
+                if not budget_ok:
+                    print("         budget error: missing or zero-budget entry in settings.json")
+                if not stream_ok and stream_err:
+                    print("         stream error: %s" % stream_err)
+                if not tool_ok and tool_err:
+                    print("         tool error  : %s" % tool_err[:160])
+    except RuntimeError as exc:
+        sys.stderr.write("nearai: %s\n" % redact_secrets(str(exc)))
+        return 1
+
+    print()
+    if failures:
+        print(red("smoke-test: %d/%d target(s) failed" % (failures, len(targets))))
+        return 1
+    print(green("smoke-test: all %d target(s) passed" % len(targets)))
+    return 0
 
 
 def cmd_verify(args) -> int:
@@ -5089,6 +5706,9 @@ def cmd_pro_exec(args) -> int:
 
     stream = getattr(args, "stream", True)
     json_out = getattr(args, "json_out", False)
+    e2ee = bool(getattr(args, "e2ee", False))
+    e2ee_version_arg = getattr(args, "e2ee_version", None)
+    e2ee_version = int(e2ee_version_arg) if e2ee_version_arg in (3, 4) else None
 
     payload = {
         "model": model,
@@ -5108,25 +5728,156 @@ def cmd_pro_exec(args) -> int:
     else:
         headers["Accept"] = "application/json"
 
+    target_url = gateway.rstrip("/") + "/chat/completions"
+
+    if e2ee:
+        try:
+            transport = _create_e2ee_transport(gateway, key, e2ee_version=e2ee_version)
+        except RuntimeError as exc:
+            die(str(exc))
+        chunks = None
+        try:
+            timeout = max(1, int(getattr(args, "timeout", 120) or 120))
+            show_reasoning = bool(getattr(args, "show_reasoning", False))
+            with transport:
+                status, _ct, chunks = transport.send(
+                    "POST", target_url, headers=headers, body=body, timeout=timeout
+                )
+                try:
+                    if status >= 400:
+                        ebuf = bytearray()
+                        for c in chunks:
+                            if len(ebuf) + len(c) > MAX_PROXY_UPSTREAM_BODY:
+                                break
+                            ebuf.extend(c)
+                        err_raw = bytes(ebuf).decode("utf-8", "replace")
+                        die("Upstream NEAR AI E2EE request failed: [%d] %s" % (status, err_raw[:240]))
+                    if stream and not json_out:
+                        accumulated = []
+                        reasoning_chars = 0
+                        ptok = max(1, len(prompt) // 4)
+                        ctok = 0
+                        buf = bytearray()
+                        streamed_bytes = 0
+                        deadline = time.monotonic() + float(timeout)
+                        saw_done = False
+                        truncated = False
+
+                        def _consume_sse_line(line_b: bytes) -> bool:
+                            nonlocal ptok, ctok, reasoning_chars, saw_done
+                            line_str = line_b.decode("utf-8", "replace").strip()
+                            if not line_str.startswith("data:"):
+                                return False
+                            data_part = line_str[5:].strip()
+                            if data_part == "[DONE]":
+                                saw_done = True
+                                return True
+                            try:
+                                parsed = json.loads(data_part)
+                                usage = parsed.get("usage")
+                                if usage:
+                                    ptok = usage.get("prompt_tokens", ptok)
+                                    ctok = usage.get("completion_tokens", ctok)
+                                choices = parsed.get("choices") or []
+                                delta = (choices[0].get("delta") or {}) if choices else {}
+                                reasoning = delta.get("reasoning_content") or ""
+                                if reasoning:
+                                    reasoning_chars += len(reasoning)
+                                    if show_reasoning:
+                                        sys.stderr.write(reasoning)
+                                        sys.stderr.flush()
+                                content = delta.get("content") or ""
+                                if content:
+                                    accumulated.append(content)
+                                    sys.stdout.write(content)
+                                    sys.stdout.flush()
+                            except Exception:
+                                pass
+                            return False
+
+                        for chunk in chunks:
+                            streamed_bytes += len(chunk)
+                            if streamed_bytes > MAX_PROXY_SSE_BYTES or time.monotonic() > deadline:
+                                truncated = True
+                                break
+                            buf.extend(chunk)
+                            while True:
+                                nl = buf.find(b"\n")
+                                if nl == -1:
+                                    break
+                                line_b = bytes(buf[:nl])
+                                del buf[:nl + 1]
+                                if _consume_sse_line(line_b):
+                                    break
+                            if saw_done:
+                                break
+                        if buf and not saw_done and not truncated:
+                            _consume_sse_line(bytes(buf))
+                        if accumulated:
+                            sys.stdout.write("\n")
+                        if not ctok:
+                            ctok = max(1, (len("".join(accumulated)) + reasoning_chars) // 4)
+                        record_ledger_entry(model, ptok, ctok, caller="pro exec (e2ee)")
+                        if truncated and not accumulated:
+                            die(
+                                "E2EE stream reached timeout/limit before emitting content "
+                                "(reasoning_chars=%d; retry with a higher --timeout or --show-reasoning)"
+                                % reasoning_chars
+                            )
+                        return 0
+                    else:
+                        rbuf = bytearray()
+                        for c in chunks:
+                            if len(rbuf) + len(c) > MAX_PROXY_UPSTREAM_BODY:
+                                die("Upstream NEAR AI E2EE response exceeded size limit")
+                            rbuf.extend(c)
+                        raw = bytes(rbuf).decode("utf-8", "replace")
+                        data = json.loads(raw)
+                        usage = data.get("usage") or {}
+                        ptok = usage.get("prompt_tokens") or max(1, len(prompt) // 4)
+                        ctok = usage.get("completion_tokens") or 0
+                        if json_out:
+                            print(json.dumps(data, indent=2))
+                        else:
+                            choices = data.get("choices") or []
+                            content = choices[0].get("message", {}).get("content", "") if choices else ""
+                            if not ctok:
+                                ctok = max(1, len(content) // 4)
+                            print(content)
+                        record_ledger_entry(model, ptok, ctok, caller="pro exec (e2ee)")
+                        return 0
+                finally:
+                    if chunks is not None and hasattr(chunks, "close"):
+                        try:
+                            chunks.close()
+                        except Exception:
+                            pass
+        except Exception as exc:
+            die("NEAR AI E2EE request failed: %s" % exc)
+
     req = urllib.request.Request(
-        gateway.rstrip("/") + "/chat/completions",
+        target_url,
         data=body,
         headers=headers,
         method="POST"
     )
 
     try:
-        timeout = getattr(args, "timeout", 60)
+        timeout = max(1, int(getattr(args, "timeout", 120) or 120))
+        show_reasoning = bool(getattr(args, "show_reasoning", False))
         with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
             if stream and not json_out:
                 accumulated = []
+                reasoning_chars = 0
                 ptok = max(1, len(prompt) // 4)
                 ctok = 0
                 streamed_bytes = 0
-                deadline = time.monotonic() + max(float(timeout), 60.0)
+                deadline = time.monotonic() + float(timeout)
+                truncated = False
                 for line in resp:
                     streamed_bytes += len(line)
                     if streamed_bytes > MAX_PROXY_SSE_BYTES or time.monotonic() > deadline:
+                        truncated = True
                         break
                     line_str = line.decode("utf-8", "replace").strip()
                     if not line_str.startswith("data:"):
@@ -5140,18 +5891,32 @@ def cmd_pro_exec(args) -> int:
                         if usage:
                             ptok = usage.get("prompt_tokens", ptok)
                             ctok = usage.get("completion_tokens", ctok)
-                        delta = chunk.get("choices", [{}])[0].get("delta", {})
-                        content = delta.get("content", "")
+                        choices = chunk.get("choices") or []
+                        delta = (choices[0].get("delta") or {}) if choices else {}
+                        reasoning = delta.get("reasoning_content") or ""
+                        if reasoning:
+                            reasoning_chars += len(reasoning)
+                            if show_reasoning:
+                                sys.stderr.write(reasoning)
+                                sys.stderr.flush()
+                        content = delta.get("content") or ""
                         if content:
                             accumulated.append(content)
                             sys.stdout.write(content)
                             sys.stdout.flush()
                     except Exception:
                         pass
-                sys.stdout.write("\n")
+                if accumulated:
+                    sys.stdout.write("\n")
                 if not ctok:
-                    ctok = max(1, len("".join(accumulated)) // 4)
+                    ctok = max(1, (len("".join(accumulated)) + reasoning_chars) // 4)
                 record_ledger_entry(model, ptok, ctok, caller="pro exec")
+                if truncated and not accumulated:
+                    die(
+                        "Stream reached timeout/limit before emitting content "
+                        "(reasoning_chars=%d; retry with a higher --timeout or --show-reasoning)"
+                        % reasoning_chars
+                    )
                 return 0
             else:
                 raw = _read_http_bounded(resp).decode("utf-8", "replace")
@@ -5638,6 +6403,14 @@ def main(argv=None) -> int:
                        help="bypass local parameter-stripping loopback proxy")
     p_run.add_argument("--allow-unverified", action="store_true",
                        help="explicitly bypass fail-closed attestation preflight on attestation_required profiles (keeps tee_only model filtering)")
+    p_run.add_argument("--e2ee", action="store_true",
+                       help="enable opt-in E2EE v4 enclave encryption via GatewayProxy (requires nearai-inference-sdk>=0.4.0)")
+    p_run.add_argument("--e2ee-version", type=int, choices=[3, 4], default=None,
+                       help="E2EE protocol version when --e2ee is active (default: profile or 4)")
+    p_run.add_argument("--debug-proxy", action="store_true",
+                       help="log redacted proxy request/error diagnostics to ~/.cache/nearai-agy/proxy_debug.log")
+    p_run.add_argument("--proxy-log", metavar="FILE",
+                       help="write redacted proxy request/error diagnostics (JSONL) to FILE")
     p_run.add_argument("agy_args", nargs=argparse.REMAINDER,
                        help="arguments passed through to agy / Antigravity IDE / Desktop App")
     p_run.set_defaults(func=cmd_run)
@@ -5717,6 +6490,22 @@ def main(argv=None) -> int:
     p_build.add_argument("--strip-effort", action="store_true",
                          help="embed local reasoning_effort stripper shim to unlock anthropic/*")
     p_build.set_defaults(func=cmd_build)
+
+    p_smoke = sub.add_parser("smoke-test", parents=[common],
+                             help="run live end-to-end smoke checks (budget, SSE stream, tools) through GatewayProxy")
+    p_smoke.add_argument("--profile", help="test the default model of a specific profile (e.g. lite, qwen, private)")
+    p_smoke.add_argument("--all-profiles", action="store_true",
+                         help="test the default model of every profile in profiles/")
+    p_smoke.add_argument("--models", help="comma-separated list of model IDs to smoke-test")
+    p_smoke.add_argument("--e2ee", action="store_true",
+                         help="enable opt-in E2EE v4 encryption during smoke-test")
+    p_smoke.add_argument("--e2ee-version", type=int, choices=[3, 4], default=4,
+                         help="E2EE protocol version when --e2ee is active (default: 4)")
+    p_smoke.add_argument("--skip-tools", action="store_true",
+                         help="skip tool-calling check (budget + SSE stream only)")
+    p_smoke.add_argument("--timeout", type=int, default=45,
+                         help="per-request timeout in seconds (default: 45)")
+    p_smoke.set_defaults(func=cmd_smoke_test)
 
     p_verify = sub.add_parser("verify", parents=[common],
                               help="verify NEAR AI gateway & model TEE attestation")
@@ -5835,7 +6624,10 @@ def main(argv=None) -> int:
     p_pro_exec.add_argument("--json", dest="json_out", action="store_true", help="emit output as JSON")
     p_pro_exec.add_argument("--stream", action="store_true", default=True, help="stream SSE output (default: True)")
     p_pro_exec.add_argument("--no-stream", dest="stream", action="store_false", help="buffer response and print all at once")
-    p_pro_exec.add_argument("--timeout", type=int, default=60, help="request timeout in seconds (default: 60)")
+    p_pro_exec.add_argument("--e2ee", action="store_true", help="enable opt-in E2EE v4 enclave encryption (requires nearai-inference-sdk>=0.4.0)")
+    p_pro_exec.add_argument("--e2ee-version", type=int, choices=[3, 4], default=4, help="E2EE protocol version (default: 4)")
+    p_pro_exec.add_argument("--show-reasoning", action="store_true", help="stream reasoning_content deltas to stderr")
+    p_pro_exec.add_argument("--timeout", type=int, default=120, help="request timeout in seconds (default: 120)")
     p_pro_exec.set_defaults(func=cmd_pro_exec)
 
     p_pro_uninst = pro_sub.add_parser("uninstall", parents=[common], help="uninstall Agy Pro plugin")

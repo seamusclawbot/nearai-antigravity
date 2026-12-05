@@ -12,11 +12,11 @@
   },
   "tiers": {
     "pro": "anthropic/claude-opus-5-5",
-    "flash": "anthropic/claude-sonnet-4-5",
-    "flash_lite": "anthropic/claude-haiku-4-5"
+    "flash": "anthropic/claude-sonnet-5-5",
+    "flash_lite": "anthropic/claude-haiku-5-5"
   },
   "launch": {
-    "model": "anthropic/claude-sonnet-4-5",
+    "model": "anthropic/claude-sonnet-5-5",
     "strip_effort": true
   },
   "probe": {

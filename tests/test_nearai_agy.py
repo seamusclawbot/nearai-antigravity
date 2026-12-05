@@ -1911,5 +1911,324 @@ class TestRemediationR1ToR5(unittest.TestCase):
             self.assertIn("--allow-unverified", err_buf2.getvalue())
 
 
+class TestPhaseAHardeningAndE2EE(unittest.TestCase):
+    """Tests for token-budget clamping, proxy retry/debug-log/SSE, E2EE v4 adapter, and smoke-test."""
+
+    def test_clamp_token_limits_prevents_zero_budget(self):
+        # z-ai/glm-5.3-flash pattern: max_output == context_length -> 0 input budget
+        ctx, out = n._clamp_token_limits(1048576, 1048576)
+        self.assertEqual(ctx, 1048576)
+        self.assertEqual(out, 65536)
+        self.assertGreater(ctx - out, 0)
+
+        # Normal model preserved
+        ctx2, out2 = n._clamp_token_limits(262144, 65536)
+        self.assertEqual((ctx2, out2), (262144, 65536))
+
+        # Small context clamped to at most half
+        ctx3, out3 = n._clamp_token_limits(4096, 4096)
+        self.assertEqual(ctx3, 4096)
+        self.assertLess(out3, ctx3)
+
+    def test_validate_custom_models_rejects_zero_budget(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            s_path = Path(tmpdir) / "settings.json"
+            p_path = Path(tmpdir) / "jetski_state.pbtxt"
+            s_path.write_text(json.dumps({
+                "customModels": {
+                    "z-ai/glm-5.3-flash": {
+                        "modelName": "z-ai/glm-5.3-flash",
+                        "maxTokens": 1048576,
+                        "maxOutputTokens": 1048576,
+                    },
+                    "ok/model": {
+                        "modelName": "ok/model",
+                        "maxTokens": 131072,
+                        "maxOutputTokens": 8192,
+                    },
+                }
+            }), encoding="utf-8")
+            missing = n.validate_custom_models_configured(
+                ["z-ai/glm-5.3-flash", "ok/model"],
+                settings_path=s_path,
+                state_path=p_path,
+            )
+            self.assertEqual(missing, ["z-ai/glm-5.3-flash"])
+
+            # Re-syncing clamps and fixes it
+            n.sync_custom_models(
+                {"models": [{"id": "z-ai/glm-5.3-flash", "context": 1048576, "max_output": 1048576}]},
+                ["z-ai/glm-5.3-flash"],
+                settings_path=s_path,
+                state_path=p_path,
+            )
+            missing_after = n.validate_custom_models_configured(
+                ["z-ai/glm-5.3-flash"],
+                settings_path=s_path,
+                state_path=p_path,
+            )
+            self.assertEqual(missing_after, [])
+
+    def test_gateway_proxy_effort_400_retry_and_debug_log(self):
+        received = []
+
+        class UpstreamHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def log_message(self, *a):
+                pass
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                received.append(body)
+                if body.get("model") == "openai/gpt-6-astra" and "reasoning_effort" in body:
+                    err = json.dumps({
+                        "error": {"message": "Function tools with reasoning_effort are not supported"}
+                    }).encode("utf-8")
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
+                ok = json.dumps({"choices": [{"message": {"content": "retried_ok"}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(ok)))
+                self.end_headers()
+                self.wfile.write(ok)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler)
+        u_port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            import urllib.request
+            with tempfile.TemporaryDirectory() as tmpdir:
+                log_path = Path(tmpdir) / "proxy.jsonl"
+                with n.GatewayProxy(
+                    f"http://127.0.0.1:{u_port}/v1",
+                    "sk-test-key",
+                    debug_log_path=log_path,
+                ) as proxy:
+                    req_body = json.dumps({
+                        "model": "openai/gpt-6-astra",
+                        "reasoning_effort": "medium",
+                        "messages": [{"role": "user", "content": "hi"}],
+                    }).encode("utf-8")
+                    req = urllib.request.Request(
+                        proxy.gateway_url + "/chat/completions",
+                        data=req_body,
+                        headers={
+                            "Authorization": "Bearer " + proxy.session_token,
+                            "Content-Type": "application/json",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        data = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(data["choices"][0]["message"]["content"], "retried_ok")
+
+                    # Second call should proactively strip from cached model set (only 1 upstream call)
+                    req2 = urllib.request.Request(
+                        proxy.gateway_url + "/chat/completions",
+                        data=req_body,
+                        headers={
+                            "Authorization": "Bearer " + proxy.session_token,
+                            "Content-Type": "application/json",
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req2, timeout=5) as resp2:
+                        self.assertEqual(resp2.status, 200)
+
+                self.assertEqual(len(received), 3)  # 1st failed 400, 1st retry ok, 2nd stripped immediately
+                self.assertIn("reasoning_effort", received[0])
+                self.assertNotIn("reasoning_effort", received[1])
+                self.assertNotIn("reasoning_effort", received[2])
+
+                log_text = log_path.read_text(encoding="utf-8")
+                self.assertIn("retry_without_reasoning_effort", log_text)
+                self.assertNotIn("sk-test-key", log_text)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_gateway_proxy_e2ee_transport_json_and_sse(self):
+        import urllib.request
+        calls = []
+
+        class MockE2EETransport:
+            def send(self, method, url, headers=None, body=None, timeout=None):
+                payload = json.loads(body.decode("utf-8"))
+                calls.append((method, url, payload))
+                if payload.get("stream"):
+                    chunks = [
+                        b'data: {"choices":[{"delta":{"content":"E2EE "}}]}\n\n',
+                        b'data: {"choices":[{"delta":{"content":"stream"}}]}\n\n',
+                        b"data: [DONE]\n\n",
+                    ]
+                    return 200, "text/event-stream", iter(chunks)
+                resp_bytes = json.dumps({"choices": [{"message": {"content": "e2ee_json"}}]}).encode("utf-8")
+                return 200, "application/json", iter([resp_bytes])
+
+        with n.GatewayProxy(
+            "https://cloud-api.near.ai/v1",
+            "sk-fake",
+            e2ee=True,
+            e2ee_transport=MockE2EETransport(),
+        ) as proxy:
+            # 1. Non-streaming JSON through E2EE transport
+            req = urllib.request.Request(
+                proxy.gateway_url + "/chat/completions",
+                data=json.dumps({"model": "Qwen/Qwen3.8-27B", "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+                headers={"Authorization": "Bearer " + proxy.session_token, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(json.loads(resp.read())["choices"][0]["message"]["content"], "e2ee_json")
+
+            # 2. Streaming SSE through E2EE transport
+            req_s = urllib.request.Request(
+                proxy.gateway_url + "/chat/completions",
+                data=json.dumps({"model": "Qwen/Qwen3.8-27B", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+                headers={"Authorization": "Bearer " + proxy.session_token, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_s, timeout=5) as resp_s:
+                self.assertEqual(resp_s.status, 200)
+                raw_sse = resp_s.read().decode("utf-8")
+                self.assertIn("E2EE ", raw_sse)
+                self.assertIn("[DONE]", raw_sse)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0][1].endswith("/chat/completions"))
+
+    def test_e2ee_module_helpers_and_validation(self):
+        from verifiers import e2ee
+        self.assertTrue(e2ee.supports_e2ee_path("https://cloud-api.near.ai/v1/chat/completions"))
+        self.assertTrue(e2ee.supports_e2ee_path("https://cloud-api.near.ai/v1/responses?foo=1"))
+        self.assertFalse(e2ee.supports_e2ee_path("https://cloud-api.near.ai/v1/models"))
+        with mock.patch.object(e2ee, "is_e2ee_available", return_value=False):
+            with self.assertRaises(e2ee.E2EEUnavailableError):
+                e2ee.E2EETransport("https://cloud-api.near.ai/v1", "sk-test")
+        with mock.patch.object(e2ee, "is_e2ee_available", return_value=True):
+            with self.assertRaises(ValueError):
+                e2ee.E2EETransport("https://cloud-api.near.ai/v1", "sk-test", e2ee_version=99)
+
+    def test_cmd_run_rejects_e2ee_with_direct(self):
+        import io
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_dir = Path(tmpdir) / "profiles"
+            prof_dir.mkdir()
+            (prof_dir / "qwen.json").write_text(json.dumps({
+                "select": {"family": ["qwen"], "chat_only": True},
+                "launch": {"model": "Qwen/Qwen3.8-27B"},
+            }), encoding="utf-8")
+            catalog = {"models": [{
+                "id": "Qwen/Qwen3.8-27B",
+                "family": "qwen",
+                "provider": "vllm",
+                "is_chat": True,
+                "tools": True,
+                "ready": True,
+                "inputs": ["text"],
+                "outputs": ["text"],
+                "context": 262144,
+            }]}
+            err_buf = io.StringIO()
+            with mock.patch.object(n, "PROFILE_DIR", prof_dir), \
+                 mock.patch.object(n, "load_config", return_value={"gateway_url": "https://cloud-api.near.ai/v1"}), \
+                 mock.patch.object(n, "resolve_api_key", return_value="sk-fake"), \
+                 mock.patch.object(n, "resolve_target_executable", return_value=("/usr/bin/agy", False)), \
+                 mock.patch.object(n, "load_catalog", return_value=catalog), \
+                 mock.patch.object(n, "validate_custom_models_configured", return_value=[]), \
+                 mock.patch.object(sys, "stderr", err_buf):
+                rc = n.cmd_run(types.SimpleNamespace(
+                    profile="qwen", target="cli", isolated=False, direct=True,
+                    allow_unverified=False, e2ee=True, e2ee_version=4,
+                    debug_proxy=False, proxy_log="", agy_args=[],
+                    refresh=False, offline=True,
+                ))
+            self.assertEqual(rc, 1)
+            self.assertIn("--e2ee cannot be combined with --direct", err_buf.getvalue())
+
+    def test_audit_regressions_jsonl_clamp_validation_and_e2ee_close(self):
+        import urllib.request
+        # 1. Small context clamping strictly <= ctx // 2
+        ctx, out = n._clamp_token_limits(1500, 1200)
+        self.assertEqual(ctx, 1500)
+        self.assertLessEqual(out, 750)
+
+        # 2. validate_custom_models_configured handles bad types & zero-budget pbtxt
+        with tempfile.TemporaryDirectory() as tmpdir:
+            s_path = Path(tmpdir) / "settings.json"
+            p_path = Path(tmpdir) / "jetski_state.pbtxt"
+            s_path.write_text(json.dumps({
+                "customModels": {
+                    "bad/type": {"modelName": "bad/type", "maxTokens": "131072", "maxOutputTokens": 8192},
+                    "bad/neg": {"modelName": "bad/neg", "maxTokens": 131072, "maxOutputTokens": -1},
+                    "bad/pbtxt": {"modelName": "bad/pbtxt", "maxTokens": 131072, "maxOutputTokens": 8192},
+                }
+            }), encoding="utf-8")
+            p_path.write_text(
+                'custom_models_config: {\n'
+                '  custom_models: {\n'
+                '    key: "bad/pbtxt"\n'
+                '    value: { model_name: "bad/pbtxt" max_tokens: 1000 max_output_tokens: 1000 }\n'
+                '  }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            missing = n.validate_custom_models_configured(
+                ["bad/type", "bad/neg", "bad/pbtxt"],
+                settings_path=s_path,
+                state_path=p_path,
+            )
+            self.assertEqual(missing, ["bad/type", "bad/neg", "bad/pbtxt"])
+
+        # 3. _forward_e2ee closes generator on early exit & _debug_log writes valid JSONL
+        closed_flag = {"closed": False}
+
+        class ClosingMockE2EE:
+            def send(self, method, url, headers=None, body=None, timeout=None):
+                def _gen():
+                    try:
+                        yield b'{"choices":[{"message":{"content":"ok"}}]}'
+                    finally:
+                        closed_flag["closed"] = True
+                return 200, "application/json", _gen()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            parent_dir = Path(tmpdir) / "user_dir"
+            parent_dir.mkdir(mode=0o755)
+            orig_mode = parent_dir.stat().st_mode & 0o777
+            log_path = parent_dir / "proxy.jsonl"
+            with n.GatewayProxy(
+                "https://cloud-api.near.ai/v1",
+                "sk-test-key",
+                debug_log_path=log_path,
+                e2ee=True,
+                e2ee_transport=ClosingMockE2EE(),
+            ) as proxy:
+                for _ in range(2):
+                    req = urllib.request.Request(
+                        proxy.gateway_url + "/chat/completions?secret_q=1",
+                        data=json.dumps({"model": "Qwen/Qwen3.8-27B", "messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+                        headers={"Authorization": "Bearer " + proxy.session_token, "Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        resp.read()
+            self.assertTrue(closed_flag["closed"])
+            self.assertEqual(parent_dir.stat().st_mode & 0o777, orig_mode)
+            lines = [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(lines), 2)
+            rec0 = json.loads(lines[0])
+            self.assertNotIn("secret_q", rec0.get("path", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

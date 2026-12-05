@@ -4,6 +4,7 @@
     "family": [
       "qwen"
     ],
+    "tools_only": true,
     "chat_only": true
   },
   "include": [

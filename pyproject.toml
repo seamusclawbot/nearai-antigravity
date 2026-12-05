@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nearai-antigravity"
-version = "1.0.0"
+version = "1.1.0"
 description = "Bridge NEAR AI Cloud (including hardware-attested TEE models) with Google Antigravity CLI, IDE, and Desktop App."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -42,6 +42,9 @@ verifiers = [
     "PyJWT>=2.8.0",
     "dcap-qvl>=0.3.2",
     "eth-account>=0.13.0",
+]
+e2ee = [
+    "nearai-inference-sdk>=0.4.0",
 ]
 dev = [
     "pytest>=8.0.0",
