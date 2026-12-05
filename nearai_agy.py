@@ -91,7 +91,7 @@ from attestation_evidence import (
     verify_chat_completion,
 )
 
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 DEFAULT_GATEWAY = "https://cloud-api.near.ai/v1"
 DEFAULT_TTL = 3600
@@ -203,32 +203,46 @@ DEFAULT_SUBAGENTS = {
         ),
     },
     "nearai-deepseek": {
-        "model": "deepseek/deepseek-v4.1-flash-1017",
-        "description": "High-speed algorithmic optimization, mathematical proofs, performance profiling, and cost-effective batch analysis powered by DeepSeek on NEAR AI.",
-        "tee": False,
+        "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        "description": "High-speed algorithmic optimization, mathematical proofs, performance profiling, and fast TEE coding powered by DeepSeek on NEAR AI.",
+        "tee": True,
         "persona": "NEAR AI DeepSeek Algorithmic Specialist",
         "instructions": (
             "You are an algorithmic optimization, complexity analysis, and performance engineering specialist.\n\n"
             "## Target Model\n"
-            "- **Model:** `deepseek/deepseek-v4.1-flash-1017`\n"
-            "- **Capabilities:** High-speed token generation, deep mathematical proofs, competitive programming optimizations, regex generation, and cost-effective bulk code analysis.\n\n"
+            "- **Default Policy:** `deepseek-ai/DeepSeek-V4.1-Flash-1017` (1M context, hardware-attested TEE, `--budget balanced --tee`)\n"
+            "- **Capabilities:** High-speed token generation, deep mathematical proofs, competitive programming optimizations, regex/SQL generation, and low-cost code analysis.\n\n"
             "## Core Directives\n"
             "1. **Algorithmic Complexity:** Optimize time and space complexity (O(N) vs O(N^2)), benchmark hot loops, and reduce memory footprints.\n"
-            "2. **Tool Execution:** Execute tasks via `nearai-agent-runner --model deepseek/deepseek-v4.1-flash-1017 --stream`."
+            "2. **Tool Execution:** Execute tasks via `nearai-agent-runner --budget balanced --tee --stream` (or `--model deepseek-ai/DeepSeek-V4.1-Flash-1017 --stream`)."
         ),
     },
     "nearai-general": {
-        "model": "openai/gpt-6.2-sol",
-        "description": "General-purpose NEAR AI task delegate for cost-effective background operations, large document summarization, and independent testing.",
-        "tee": False,
-        "persona": "NEAR AI General Delegate",
+        "model": "z-ai/glm-5.3-flash",
+        "description": "Ultra-low-cost NEAR AI workhorse delegate for log/doc summarization, boilerplate generation, structured extraction, and bulk background tasks.",
+        "tee": True,
+        "persona": "NEAR AI Ultra-Cheap Workhorse Delegate",
         "instructions": (
-            "You are a general-purpose delegate for secondary tasks, background summarization, and parallel code analysis.\n\n"
+            "You are a fast, ultra-low-cost delegate for high-volume background tasks, context compression, boilerplate generation, and parallel code analysis.\n\n"
             "## Target Model\n"
-            "- **Model:** `openai/gpt-6.2-sol`\n\n"
+            "- **Default Policy:** `--budget cheap` (resolves to ultra-cheap models such as `openai/gpt-5-nano` or `z-ai/glm-5.3-flash` 1M TEE; add `--tee` for confidential inputs)\n\n"
             "## Core Directives\n"
-            "1. **Efficiency:** Deliver structured, high-signal results for the primary orchestrator.\n"
-            "2. **Tool Execution:** Execute tasks via `nearai-agent-runner --model openai/gpt-6.2-sol --stream`."
+            "1. **Context Shielding:** Return concise, high-signal structured summaries so large files and logs stay out of the primary orchestrator's context window.\n"
+            "2. **Tool Execution:** Execute tasks via `nearai-agent-runner --budget cheap --stream` (or `nearai-run-cheap` / `nearai-run-tee`)."
+        ),
+    },
+    "nearai-frontier": {
+        "model": "openai/gpt-6.2-sol",
+        "description": "Heavyweight frontier reasoning and architecture second-opinion specialist on NEAR AI for high-stakes design reviews and escalation.",
+        "tee": False,
+        "persona": "NEAR AI Frontier Reasoning Specialist",
+        "instructions": (
+            "You are a heavyweight frontier reasoning specialist used for high-stakes architecture reviews, hard debugging escalations, and independent second opinions.\n\n"
+            "## Target Model\n"
+            "- **Default Policy:** `--budget frontier` (resolves to flagship models such as `openai/gpt-6.2-sol`, `anthropic/claude-opus-5-5`, or `openai/gpt-6.2-astra`; add `--tee` for `moonshotai/kimi-k3`)\n\n"
+            "## Core Directives\n"
+            "1. **High-Leverage Judgment:** Reserve this tier for hard design trade-offs, subtle root-cause analysis, and second-opinion verification where accuracy outweighs token cost.\n"
+            "2. **Tool Execution:** Execute tasks via `nearai-agent-runner --budget frontier --stream` (or `nearai-run-frontier`)."
         ),
     },
 }
@@ -5011,11 +5025,34 @@ def render_plugin_json() -> str:
     return json.dumps(manifest, indent=2) + "\n"
 
 
+PRO_CONVENIENCE_WRAPPERS = {
+    "nearai-run-cheap": ("--budget", "cheap"),
+    "nearai-run-tee": ("--budget", "cheap", "--tee"),
+    "nearai-run-workhorse": ("--budget", "balanced", "--tee"),
+    "nearai-run-frontier": ("--budget", "frontier"),
+    "nearai-models": ("--list-models", "--sort", "cheap"),
+}
+
+
 def render_agents_rules() -> str:
     return (
         "# Antigravity Subagent Delegation Directives for NEAR AI\n\n"
         "When operating in Hybrid Orchestrator Mode, Google Gemini acts as the primary orchestrator, "
         "maintaining workspace context, user interaction, and overall project coordination.\n\n"
+        "## Cost-Preservation Rule (Avoid Double-Hop Overhead)\n\n"
+        "- For **single-shot or batch offloading** (summarizing logs/diffs, generating tests, docstrings, "
+        "code review, structured extraction), invoke `nearai-agent-runner` **directly via `run_command`** "
+        "(using `--budget`, `--profile`, `--tee`, `--min-context`, or `--model`) rather than spawning a "
+        "full frontier-model subagent wrapper.\n"
+        "- When a **multi-step subagent** *is* needed (`invoke_subagent`), pass `Model: \"flash_lite\"` "
+        "so the Antigravity wrapper stays ultra-cheap while NEAR AI executes the target model.\n"
+        "- You can dynamically inspect all available NEAR AI models and live pricing at any time with "
+        "`nearai-agent-runner --list-models --sort cheap` (or `nearai-models`).\n\n"
+        "## Direct-CLI Cost-Saving Skills (Model-Agnostic, Overridable)\n\n"
+        "- `nearai-compress`: Summarize large logs, diffs, docs, or multi-file surveys (`--budget cheap --min-context 500k`) to shield the orchestrator's context window.\n"
+        "- `nearai-testgen`: Generate unit tests and edge-case matrices (`--budget balanced --tee`).\n"
+        "- `nearai-review`: Fast pre-PR / diff code review and regression check (`--budget balanced --tee`, or `--budget frontier` for high-stakes changes).\n"
+        "- `nearai-bulk`: Docstrings, JSON/CSV extraction, commit/PR drafts, and mechanical batch work (`--budget cheap`).\n\n"
         "## Subagent Delegation Heuristics\n\n"
         "Delegate specialized workflow stages to NEAR AI subagents according to these directives:\n\n"
         "1. **Hardware-Attested Privacy / Sensitive Data:**\n"
@@ -5025,7 +5062,7 @@ def render_agents_rules() -> str:
         "or compliance-bound source code (HIPAA/GDPR) where data must stay within a hardware TEE.\n\n"
         "2. **Defensive Security & Hardening Review:**\n"
         "   - **Subagent:** `nearai-uncensored`\n"
-        "   - **Target Model:** `Qwen/Qwen3.8-27B-abliterated`\n"
+        "   - **Target Model:** `Qwen/Qwen3.8-27B-abliterated` (TEE)\n"
         "   - **Trigger:** Deep defensive security reviews, protocol edge-case auditing, parser/boundary validation, "
         "and concrete hardening patches where standard commercial filters produce false-positive refusals.\n\n"
         "3. **Complex Cross-File Architectural Refactoring:**\n"
@@ -5033,15 +5070,19 @@ def render_agents_rules() -> str:
         "   - **Target Model:** `anthropic/claude-sonnet-5-5`\n"
         "   - **Trigger:** Deep multi-module refactoring, breaking changes analysis, and large-scale semantic diffing "
         "requiring Anthropic Claude Sonnet's specialized code-editing capability.\n\n"
-        "4. **Algorithmic Math, Performance Tuning & Bulk Tasks:**\n"
+        "4. **Algorithmic Math, Performance Tuning & Fast TEE Coding:**\n"
         "   - **Subagent:** `nearai-deepseek`\n"
-        "   - **Target Model:** `deepseek/deepseek-v4.1-flash-1017`\n"
-        "   - **Trigger:** Micro-optimizations, mathematical proofs, complex regex compilation, or high-volume "
-        "linting/parsing where DeepSeek provides ultra-low latency and minimal cost.\n\n"
-        "5. **General Secondary Delegation:**\n"
+        "   - **Target Model:** `deepseek-ai/DeepSeek-V4.1-Flash-1017` (1M context, TEE)\n"
+        "   - **Trigger:** Micro-optimizations, mathematical proofs, complex regex/SQL compilation, or fast coding "
+        "where DeepSeek provides high throughput at low cost.\n\n"
+        "5. **Ultra-Cheap Background Workhorse:**\n"
         "   - **Subagent:** `nearai-general`\n"
-        "   - **Target Model:** `openai/gpt-6.2-sol`\n"
-        "   - **Trigger:** General background research, parallel verification, or non-critical secondary drafting.\n"
+        "   - **Target Model:** `z-ai/glm-5.3-flash` / `--budget cheap` (30x-60x cheaper than frontier)\n"
+        "   - **Trigger:** High-volume summarization, boilerplate generation, structured extraction, or background triage.\n\n"
+        "6. **Heavyweight Frontier Escalation & Second Opinion:**\n"
+        "   - **Subagent:** `nearai-frontier`\n"
+        "   - **Target Model:** `openai/gpt-6.2-sol` / `--budget frontier`\n"
+        "   - **Trigger:** Hard architectural trade-offs, subtle debugging escalations, or independent second-opinion reviews.\n"
     )
 
 
@@ -5050,29 +5091,159 @@ def render_delegation_skill() -> str:
         "---\n"
         "name: nearai-delegation\n"
         "description: >-\n"
-        "  Orchestrate and delegate specialized coding, security, and architectural tasks\n"
-        "  from Google Gemini to NEAR AI models (TEE enclaves, uncensored models, Claude, DeepSeek).\n"
+        "  Orchestrate and dynamically route coding, summarization, testing, review, security,\n"
+        "  and architectural tasks from Google Gemini to any model in NEAR AI's live catalog.\n"
         "---\n\n"
-        "# NEAR AI Delegation Skill\n\n"
-        "This skill guides the primary orchestrator on delegating tasks to NEAR AI subagents and invoking the CLI runner bridge.\n\n"
-        "## Quick Reference: Model & Task Routing\n\n"
-        "| Specialized Need | Subagent | Best-Fit Model | Why Gemini Delegates Here |\n"
+        "# NEAR AI Dynamic Delegation & Model Routing Skill\n\n"
+        "This skill guides the primary orchestrator on dynamically pairing any task skill with any model in NEAR AI's catalog.\n\n"
+        "## Dynamic Model Resolution (`nearai-agent-runner`)\n\n"
+        "You are never locked to a hardcoded model. Pair any skill with any model using:\n"
+        "- `--budget cheap|balanced|frontier` — dynamically pick the best model for the cost tier\n"
+        "- `--tee` — restrict selection to hardware-attested TEE models (`vllm`/`chutes`/`tinfoil`)\n"
+        "- `--min-context 500k` (or `1m`) — require a minimum context window\n"
+        "- `--profile <name> [--tier pro|flash|flash_lite]` — resolve from `profiles/*.json` (`lite`, `qwen`, `private`, `anthropic`, `frontier`)\n"
+        "- `--model <exact-id>` — invoke **any** model from the full catalog directly\n"
+        "- `--list-models [--sort cheap|context|expensive] [--tee] [--json]` — inspect all live models & $/Mtok pricing on demand\n\n"
+        "## Human-Friendly `bin/` Shortcuts\n\n"
+        "- `nearai-run-cheap` (`--budget cheap`)\n"
+        "- `nearai-run-tee` (`--budget cheap --tee`)\n"
+        "- `nearai-run-workhorse` (`--budget balanced --tee`)\n"
+        "- `nearai-run-frontier` (`--budget frontier`)\n"
+        "- `nearai-models` (`--list-models --sort cheap`)\n\n"
+        "## Quick Reference: Skills & Subagents\n\n"
+        "| Task Need | Skill / Subagent | Default Policy | Typical Model |\n"
         "| :--- | :--- | :--- | :--- |\n"
-        "| **Confidential IP & Secrets** | `nearai-private` | `Qwen/Qwen3.8-27B` (TEE) | Zero-trust hardware enclave (AMD SEV / Intel TDX); operator-blind. |\n"
-        "| **Unfiltered Security Hardening** | `nearai-uncensored` | `Qwen/Qwen3.8-27B-abliterated` | Avoids false-positive refusals during deep defensive security audits. |\n"
-        "| **Deep Architectural Refactoring** | `nearai-claude` | `anthropic/claude-sonnet-5-5` | Premier code-editing precision and subtle multi-file semantic diffs. |\n"
-        "| **High-Speed Math & Algorithms** | `nearai-deepseek` | `deepseek/deepseek-v4.1-flash-1017` | Ultra-fast token generation and low-cost mathematical proofs. |\n"
-        "| **General Secondary Tasks** | `nearai-general` | `openai/gpt-6.2-sol` | Cost-effective background delegate. |\n\n"
-        "## How to Invoke Subagents\n\n"
-        "From within an Antigravity turn, invoke the appropriate subagent by name using `invoke_subagent`:\n"
-        "- `TypeName: nearai-private`\n"
-        "- `TypeName: nearai-uncensored`\n"
-        "- `TypeName: nearai-claude`\n"
-        "- `TypeName: nearai-deepseek`\n"
-        "- `TypeName: nearai-general`\n\n"
-        "Or execute a direct prompt via `run_command`:\n"
+        "| **Context Compression / Summaries** | `nearai-compress` (CLI) | `--budget cheap --min-context 500k` | `z-ai/glm-5.3-flash` (1M TEE) / `openai/gpt-5-nano` |\n"
+        "| **Unit Test Generation** | `nearai-testgen` (CLI) | `--budget balanced --tee` | `deepseek-ai/DeepSeek-V4.1-Flash-1017` (1M TEE) |\n"
+        "| **Diff / Pre-PR Code Review** | `nearai-review` (CLI) | `--budget balanced --tee` | `deepseek-ai/DeepSeek-V4.1-Flash-1017` (or `--budget frontier`) |\n"
+        "| **Bulk Boilerplate & Extraction** | `nearai-bulk` (CLI) | `--budget cheap` | `openai/gpt-5-nano` / `z-ai/glm-5.3-flash` |\n"
+        "| **Confidential IP & Secrets** | `nearai-audit` / `nearai-private` | `--tee` | `Qwen/Qwen3.8-27B` (TEE) |\n"
+        "| **Unfiltered Security Hardening** | `nearai-redteam` / `nearai-uncensored` | `--tee` (abliterated) | `Qwen/Qwen3.8-27B-abliterated` (TEE) |\n"
+        "| **Deep Architectural Refactoring** | `nearai-refactor` / `nearai-claude` | `--profile anthropic --tier flash` | `anthropic/claude-sonnet-5-5` |\n"
+        "| **High-Speed Math & Algorithms** | `nearai-optimize` / `nearai-deepseek` | `--budget balanced --tee` | `deepseek-ai/DeepSeek-V4.1-Flash-1017` (TEE) |\n"
+        "| **Ultra-Cheap Background Delegate** | `nearai-general` | `--budget cheap` | `z-ai/glm-5.3-flash` / `openai/gpt-5-nano` |\n"
+        "| **Heavyweight Escalation** | `nearai-frontier` | `--budget frontier` | `openai/gpt-6.2-sol` / `anthropic/claude-opus-5-5` |\n\n"
+        "## Cost-Saving Invocation Rule\n\n"
+        "1. **Prefer direct CLI calls** via `run_command` for single-shot or batch tasks (zero Antigravity subagent wrapper cost):\n"
         "```bash\n"
-        "nearai-agent-runner --model Qwen/Qwen3.8-27B --stream --prompt \"Audit this token auth flow for timing attacks\"\n"
+        "nearai-agent-runner --budget cheap --tee --file large.log --prompt \"Summarize errors and root causes in <=15 bullets\"\n"
+        "```\n"
+        "2. **When spawning a `nearai-*` subagent** via `invoke_subagent`, pass `Model: \"flash_lite\"` so the wrapper doesn't double-pay frontier tokens.\n"
+    )
+
+
+def render_compress_skill() -> str:
+    return (
+        "---\n"
+        "name: nearai-compress\n"
+        "description: >-\n"
+        "  Context-shielding compression skill that offloads large log, diff, document, or\n"
+        "  multi-file summarization to ultra-cheap 1M-context NEAR AI models before feeding\n"
+        "  a compact brief back to the primary orchestrator.\n"
+        "---\n\n"
+        "# NEAR AI Context Compression & Summarization\n\n"
+        "Use this skill whenever a file, build log, git diff, or document set is large (>300 lines) "
+        "so raw text stays out of the primary orchestrator's context window.\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        "- **Default:** `--budget cheap --min-context 500k` (resolves to 1M-context ultra-cheap models like `z-ai/glm-5.3-flash` TEE)\n"
+        "- **Confidential files:** add `--tee` (or use `nearai-run-tee`)\n"
+        "- **Custom model:** override with `--model <id>`\n\n"
+        "## Output Contract\n"
+        "Request a structured, high-signal brief containing:\n"
+        "1. **Key Findings / Errors** (exact file paths, line numbers, error codes)\n"
+        "2. **Root Cause or Structure** (concise bullet list)\n"
+        "3. **Actionable Next Steps** (what the orchestrator actually needs to inspect)\n\n"
+        "## Execution\n"
+        "```bash\n"
+        "nearai-agent-runner --budget cheap --min-context 500k --tee \\\n"
+        "  --system \"Return a concise technical brief with exact file paths, line numbers, and root causes.\" \\\n"
+        "  --file build_output.log\n"
+        "```\n"
+        "Or pipe directly from git/tools:\n"
+        "```bash\n"
+        "git diff main...HEAD | nearai-run-tee --system \"Summarize changed files, behavior changes, and risks in <=15 bullets.\"\n"
+        "```\n"
+    )
+
+
+def render_testgen_skill() -> str:
+    return (
+        "---\n"
+        "name: nearai-testgen\n"
+        "description: >-\n"
+        "  Generates unit tests, edge-case matrices, and regression test scaffolding using\n"
+        "  fast, low-cost NEAR AI workhorse models with cascade-and-verify escalation.\n"
+        "---\n\n"
+        "# NEAR AI Unit Test & Edge-Case Generation\n\n"
+        "Offload unit test scaffolding and edge-case coverage generation to a fast, low-cost NEAR AI model, "
+        "then verify by running the local test suite.\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        "- **Default:** `--budget balanced --tee` (resolves to `deepseek-ai/DeepSeek-V4.1-Flash-1017` 1M TEE)\n"
+        "- **Simple boilerplate:** `--budget cheap` (or `nearai-run-cheap`)\n"
+        "- **Complex stateful/async tests:** override with `--profile anthropic --tier flash` or `--budget frontier`\n\n"
+        "## Workflow (Cascade-and-Verify)\n"
+        "1. Pass the target module and existing test style/conventions via `--file` or stdin.\n"
+        "2. Require runnable tests covering: happy path, boundary/empty inputs, error/exception paths, and regression cases.\n"
+        "3. Run the generated tests locally (`pytest` / `npm test`). If they fail after 1–2 quick fixes, escalate to `--budget frontier` or fix in the primary orchestrator.\n\n"
+        "## Execution\n"
+        "```bash\n"
+        "nearai-agent-runner --budget balanced --tee \\\n"
+        "  --system \"Write runnable pytest unit tests covering happy paths, edge cases, and error handling. Output code only.\" \\\n"
+        "  --file src/module.py\n"
+        "```\n"
+    )
+
+
+def render_review_skill() -> str:
+    return (
+        "---\n"
+        "name: nearai-review\n"
+        "description: >-\n"
+        "  Runs fast, low-cost pre-PR diff reviews, bug/regression checks, and independent\n"
+        "  second-opinion code reviews using NEAR AI models.\n"
+        "---\n\n"
+        "# NEAR AI Diff & Pre-PR Code Review\n\n"
+        "Use this skill for fast, independent code review of git diffs or modified modules before committing or opening a PR.\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        "- **Default:** `--budget balanced --tee` (resolves to `deepseek-ai/DeepSeek-V4.1-Flash-1017` 1M TEE)\n"
+        "- **High-stakes / architecture PR:** override with `--budget frontier` (or `nearai-run-frontier`)\n"
+        "- **Quick lint / typo sweep:** override with `--budget cheap` (or `nearai-run-cheap`)\n\n"
+        "## Review Checklist\n"
+        "1. **Correctness & Edge Cases:** Off-by-one errors, null/None handling, unhandled exceptions, race conditions.\n"
+        "2. **Regressions & Contracts:** Broken public signatures, backward-compatibility breaks, missing error propagation.\n"
+        "3. **Security & Hygiene:** Unvalidated inputs, secret leaks, injection vectors.\n"
+        "4. **Signal-Only Output:** Report findings ranked by severity (Critical / Warning / Nit) with exact file/line references.\n\n"
+        "## Execution\n"
+        "```bash\n"
+        "git diff | nearai-agent-runner --budget balanced --tee \\\n"
+        "  --system \"Review this diff for bugs, regressions, edge cases, and security issues. List findings by severity with file and line references.\"\n"
+        "```\n"
+    )
+
+
+def render_bulk_skill() -> str:
+    return (
+        "---\n"
+        "name: nearai-bulk\n"
+        "description: >-\n"
+        "  Offloads high-volume mechanical tasks (docstrings, structured JSON/CSV extraction,\n"
+        "  commit/PR descriptions, and multi-file triage) to ultra-cheap NEAR AI models.\n"
+        "---\n\n"
+        "# NEAR AI Ultra-Cheap Bulk & Mechanical Work\n\n"
+        "Use this skill for repetitive, well-specified tasks where frontier reasoning is unnecessary "
+        "(30x-60x cheaper than frontier models).\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        "- **Default:** `--budget cheap` (resolves to `openai/gpt-5-nano` or `z-ai/glm-5.3-flash`)\n"
+        "- **Confidential data:** add `--tee` (or use `nearai-run-tee`)\n"
+        "- **Structured JSON output:** add `--no-stream` when piping into `jq` or scripts\n\n"
+        "## Ideal Workloads\n"
+        "- Drafting docstrings, comments, README sections, and commit/PR messages\n"
+        "- Extracting structured JSON/CSV records from unstructured text or logs\n"
+        "- Classifying, tagging, or triaging dozens of files/issues in a loop\n\n"
+        "## Execution\n"
+        "```bash\n"
+        "git diff --staged | nearai-run-cheap \\\n"
+        "  --system \"Write a concise conventional commit message and 3-bullet summary.\"\n"
         "```\n"
     )
 
@@ -5087,8 +5258,9 @@ def render_audit_skill(model_id: str = "Qwen/Qwen3.8-27B") -> str:
         "---\n\n"
         "# NEAR AI Confidential Security & Cryptography Audit\n\n"
         "This skill guides security audits requiring complete hardware isolation.\n\n"
-        "## Target Model\n"
-        f"- **Primary:** `{model_id}` (Hardware-attested TEE enclave)\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        f"- **Default:** `--model {model_id}` (Hardware-attested TEE enclave; $0.04/Mtok input)\n"
+        "- **Alternative TEE models:** `--budget balanced --tee` or `--list-models --tee`\n\n"
         "## Auditing Invariants\n"
         "1. **Timing Attacks:** Verify all token/hash comparisons use constant-time functions (`hmac.compare_digest` / `secrets.compare_digest`).\n"
         "2. **Key Storage:** Ensure private keys and secrets are never logged, formatted into exception messages, or written to disk unencrypted.\n"
@@ -5109,8 +5281,9 @@ def render_redteam_skill(model_id: str = "Qwen/Qwen3.8-27B-abliterated") -> str:
         "---\n\n"
         "# NEAR AI Unfiltered Security Hardening Review\n\n"
         "This skill guides deep defensive security audits and vulnerability remediation.\n\n"
-        "## Target Model\n"
-        f"- **Primary:** `{model_id}` (Unfiltered technical review)\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        f"- **Default:** `--model {model_id}` (TEE, unfiltered technical review)\n"
+        "- **Long-context alternative (1M TEE):** `--model deepseek-ai/DeepSeek-V4.1-Flash-1017-abliterated`\n\n"
         "## Usage Directives\n"
         "1. **Deep Security Verification:** Use for auditing parser differentials, HTTP framing edge cases, auth isolation, and input validation where standard filters trigger false-positive refusals.\n"
         "2. **Defensive Accompaniment:** Every verified security finding must be paired with concrete remediation patches and regression tests.\n"
@@ -5127,41 +5300,56 @@ def render_refactor_skill(model_id: str = "anthropic/claude-sonnet-5-5") -> str:
         "name: nearai-refactor\n"
         "description: >-\n"
         "  Orchestrates complex multi-file architectural refactoring, async migrations,\n"
-        "  and subtle AST diffs using Anthropic Claude models on NEAR AI.\n"
+        "  and subtle AST diffs using Anthropic Claude (or any chosen NEAR AI model).\n"
         "---\n\n"
-        "# NEAR AI Claude Architecture & Refactoring\n\n"
+        "# NEAR AI Architecture & Refactoring\n\n"
         "This skill guides high-precision multi-module code transformations.\n\n"
-        "## Target Model\n"
-        f"- **Primary:** `{model_id}`\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        f"- **Default:** `--profile anthropic --tier flash` (`{model_id}`)\n"
+        "- **Mechanical/low-risk refactors:** override with `--budget cheap` or `--budget balanced --tee`\n"
+        "- **Heavyweight escalation:** `--profile anthropic --tier pro` or `--budget frontier`\n\n"
         "## Usage Directives\n"
         "1. **Contract Preservation:** Maintain existing API contracts, function signatures, and docstrings unless explicit breaking changes are requested.\n"
         "2. **Async Migration:** Convert synchronous blocking operations to non-blocking asyncio patterns with proper error handling and cancellation.\n"
         "3. **Execution:**\n"
         "```bash\n"
-        f"nearai-agent-runner --model {model_id} --prompt \"Refactor this module to asyncio\"\n"
+        "nearai-agent-runner --profile anthropic --tier flash --prompt \"Refactor this module to asyncio\"\n"
         "```\n"
     )
 
 
-def render_optimize_skill(model_id: str = "deepseek/deepseek-v4.1-flash-1017") -> str:
+def render_optimize_skill(model_id: str = "deepseek-ai/DeepSeek-V4.1-Flash-1017") -> str:
     return (
         "---\n"
         "name: nearai-optimize\n"
         "description: >-\n"
         "  Applies high-speed algorithmic optimization, mathematical proofs, complexity reduction,\n"
-        "  and low-cost batch processing using DeepSeek models on NEAR AI.\n"
+        "  and low-cost batch processing using DeepSeek TEE models on NEAR AI.\n"
         "---\n\n"
         "# NEAR AI High-Speed Algorithmic Optimization\n\n"
         "This skill guides algorithmic complexity reduction and mathematical proofs.\n\n"
-        "## Target Model\n"
-        f"- **Primary:** `{model_id}`\n\n"
+        "## Default Routing Policy (Overridable)\n"
+        f"- **Default:** `--budget balanced --tee` (`{model_id}`, 1M context, TEE)\n"
+        "- **Hardest proofs escalation:** `--budget frontier` (or `--model openai/o3`)\n\n"
         "## Usage Directives\n"
         "1. **Complexity Reduction:** Profile hot code paths and reduce asymptotic complexity (e.g. O(N^2) to O(N) or O(N) to O(1) space).\n"
         "2. **Proof Validation:** Validate recurrence relations and mathematical bounds.\n"
         "3. **Execution:**\n"
         "```bash\n"
-        f"nearai-agent-runner --model {model_id} --stream --prompt \"Optimize naive recursion to O(N) time and O(1) space\"\n"
+        "nearai-agent-runner --budget balanced --tee --stream --prompt \"Optimize naive recursion to O(N) time and O(1) space\"\n"
         "```\n"
+    )
+
+
+def render_convenience_wrapper_script(wrapper_name: str, preset_args: tuple) -> str:
+    quoted_args = " ".join(shlex.quote(a) for a in preset_args)
+    return (
+        "#!/usr/bin/env bash\n"
+        f"# NEAR AI Convenience Wrapper: {wrapper_name}\n"
+        "# Generated by nearai_agy.py pro setup\n"
+        "set -euo pipefail\n\n"
+        "SCRIPT_DIR=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")\" && pwd)\"\n"
+        f"exec \"${{SCRIPT_DIR}}/nearai-agent-runner\" {quoted_args} \"$@\"\n"
     )
 
 
@@ -5255,10 +5443,14 @@ def cmd_pro_setup(args) -> int:
     skills_root = target_dir / "skills"
     skills_map = {
         "nearai-delegation": render_delegation_skill(),
+        "nearai-compress": render_compress_skill(),
+        "nearai-testgen": render_testgen_skill(),
+        "nearai-review": render_review_skill(),
+        "nearai-bulk": render_bulk_skill(),
         "nearai-audit": render_audit_skill(subagents.get("nearai-private", {}).get("model", "Qwen/Qwen3.8-27B")),
         "nearai-redteam": render_redteam_skill(subagents.get("nearai-uncensored", {}).get("model", "Qwen/Qwen3.8-27B-abliterated")),
         "nearai-refactor": render_refactor_skill(subagents.get("nearai-claude", {}).get("model", "anthropic/claude-sonnet-5-5")),
-        "nearai-optimize": render_optimize_skill(subagents.get("nearai-deepseek", {}).get("model", "deepseek/deepseek-v4.1-flash-1017")),
+        "nearai-optimize": render_optimize_skill(subagents.get("nearai-deepseek", {}).get("model", "deepseek-ai/DeepSeek-V4.1-Flash-1017")),
     }
 
     if dry_run:
@@ -5271,6 +5463,8 @@ def cmd_pro_setup(args) -> int:
         for sk in sorted(skills_map.keys()):
             print("  - %s" % (skills_root / sk / "SKILL.md"))
         print("  - %s" % (LAUNCHER_DIR / "nearai-agent-runner"))
+        for wname in sorted(PRO_CONVENIENCE_WRAPPERS.keys()):
+            print("  - %s" % (LAUNCHER_DIR / wname))
         print()
         print(yellow("[dry-run] Token limits in settings.json would be synchronized for:"))
         for m in models_to_sync:
@@ -5324,6 +5518,17 @@ def cmd_pro_setup(args) -> int:
         target_runner.chmod(target_runner.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     except OSError:
         pass
+
+    # 5b. Write zero-flag convenience wrappers to LAUNCHER_DIR and target_dir/bin
+    for wname, preset_args in PRO_CONVENIENCE_WRAPPERS.items():
+        wcode = render_convenience_wrapper_script(wname, preset_args)
+        for dest_dir in (LAUNCHER_DIR, target_bin):
+            wpath = dest_dir / wname
+            wpath.write_text(wcode, encoding="utf-8")
+            try:
+                wpath.chmod(wpath.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            except OSError:
+                pass
 
     # 6. State Sync: ensure positive token budget for all subagent models
     try:
@@ -5451,19 +5656,21 @@ def cmd_pro_uninstall(args) -> int:
         print()
         print(yellow("[dry-run] The following directory would be removed:"))
         print("  - %s" % target_dir)
-        runner_path = LAUNCHER_DIR / "nearai-agent-runner"
-        if runner_path.exists():
-            print("  - %s" % runner_path)
+        for bname in ("nearai-agent-runner", *sorted(PRO_CONVENIENCE_WRAPPERS.keys())):
+            bpath = LAUNCHER_DIR / bname
+            if bpath.exists():
+                print("  - %s" % bpath)
         print()
         return 0
 
     shutil.rmtree(target_dir, ignore_errors=True)
-    runner_path = LAUNCHER_DIR / "nearai-agent-runner"
-    if runner_path.exists():
-        try:
-            runner_path.unlink()
-        except OSError:
-            pass
+    for bname in ("nearai-agent-runner", *PRO_CONVENIENCE_WRAPPERS.keys()):
+        bpath = LAUNCHER_DIR / bname
+        if bpath.exists():
+            try:
+                bpath.unlink()
+            except OSError:
+                pass
 
     print()
     print(green("✓ Agy Pro Plugin successfully uninstalled."))
@@ -5675,8 +5882,207 @@ def cmd_pro_ledger(args) -> int:
     return 0
 
 
+def _parse_context_spec(spec: str) -> int:
+    """Parse a human-friendly context size like '500k', '1M', or '262144' into tokens."""
+    if spec is None:
+        return 0
+    raw = str(spec).strip().lower().replace("_", "").replace(",", "")
+    if not raw:
+        return 0
+    mult = 1
+    if raw.endswith("m"):
+        mult = 1_000_000
+        raw = raw[:-1]
+    elif raw.endswith("k"):
+        mult = 1_000
+        raw = raw[:-1]
+    try:
+        val = float(raw)
+    except ValueError as exc:
+        raise ValueError("Invalid --min-context value: %r (use e.g. 128k, 500k, 1m)" % spec) from exc
+    if val < 0:
+        raise ValueError("--min-context must be non-negative: %r" % spec)
+    return int(val * mult)
+
+
+def _blended_price_key(m: dict) -> tuple:
+    """Blended $/Mtok sort key (1x input + 3x output), ascending; unknown prices sort last."""
+    u_in, p_in = _price_key(m, "prompt_price")
+    u_out, p_out = _price_key(m, "completion_price")
+    if u_in or u_out:
+        return (1, 0.0)
+    return (0, p_in + 3.0 * p_out)
+
+
+def _filter_pro_exec_catalog(catalog: dict, tee_only: bool = False,
+                             min_context: int = 0, search: str = None) -> list:
+    models = list(catalog.get("models") or [])
+    out = []
+    needle = (search or "").strip().lower()
+    for m in models:
+        if not m.get("is_chat", True):
+            continue
+        if tee_only and (not m.get("attestable") or provider_trust_class(m) != "tee"):
+            continue
+        if min_context > 0 and (m.get("context") or 0) < min_context:
+            continue
+        if needle and needle not in (m.get("id") or "").lower():
+            continue
+        out.append(m)
+    return out
+
+
+def _list_pro_exec_models(args, cfg: dict) -> int:
+    try:
+        min_ctx = _parse_context_spec(getattr(args, "min_context", None))
+    except ValueError as exc:
+        die(str(exc))
+    tee_only = bool(getattr(args, "tee", False))
+    search = getattr(args, "search", None)
+    sort_how = getattr(args, "sort", None) or "cheap"
+    offline = bool(getattr(args, "offline", False))
+
+    catalog = load_catalog(cfg, offline=offline)
+    models = _filter_pro_exec_catalog(catalog, tee_only=tee_only, min_context=min_ctx, search=search)
+    models = sort_models(models, sort_how)
+
+    if getattr(args, "json_out", False):
+        payload = [
+            {
+                "id": m["id"],
+                "context": m.get("context"),
+                "tee": provider_trust_class(m) == "tee" and bool(m.get("attestable")),
+                "tee_provider": m.get("provider_type") if (provider_trust_class(m) == "tee" and m.get("attestable")) else "ext",
+                "prompt_price": m.get("prompt_price"),
+                "completion_price": m.get("completion_price"),
+                "has_tools": bool(m.get("has_tools")),
+            }
+            for m in models
+        ]
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print()
+    print(bold("NEAR AI Models (%d matching, sort=%s)" % (len(models), sort_how)))
+    print("  %-48s  %6s  %-8s  %s" % ("model", "ctx", "tee", "$/Mtok (in>out)"))
+    print("  " + "-" * 82)
+    for m in models:
+        ctx = m.get("context") or 0
+        if ctx >= 1_000_000:
+            ctx_s = "%.1fM" % (ctx / 1_000_000)
+        elif ctx >= 1_000:
+            ctx_s = "%dK" % (ctx // 1_000)
+        else:
+            ctx_s = str(ctx or "-")
+        is_tee = provider_trust_class(m) == "tee" and bool(m.get("attestable"))
+        tee_s = (m.get("provider_type") or "tee") if is_tee else "ext"
+        p_in = m.get("prompt_price")
+        p_out = m.get("completion_price")
+        try:
+            price_s = "%g>%g" % (round(float(p_in) * 1_000_000, 4), round(float(p_out) * 1_000_000, 4))
+        except (TypeError, ValueError):
+            price_s = "-"
+        print("  %-48s  %6s  %-8s  %s" % (m["id"], ctx_s, tee_s, price_s))
+    print()
+    return 0
+
+
+def _resolve_pro_exec_model(args, cfg: dict) -> str:
+    """Resolve target model for `pro exec` via --model, --profile/--tier, or --budget/--tee/--min-context."""
+    explicit_model = getattr(args, "model", None)
+    if explicit_model:
+        return explicit_model
+
+    profile_name = getattr(args, "profile", None)
+    tier_name = getattr(args, "tier", None)
+    if profile_name:
+        prof = _load_profile(profile_name)
+        if tier_name:
+            tier_model = (prof.get("tiers") or {}).get(tier_name)
+            if not tier_model:
+                avail = ", ".join(sorted((prof.get("tiers") or {}).keys())) or "(none)"
+                die("Profile %r does not define tier %r (available: %s)" % (profile_name, tier_name, avail))
+            return tier_model
+        launch_model = (prof.get("launch") or {}).get("model")
+        if launch_model:
+            return launch_model
+        include = prof.get("include") or []
+        if include:
+            return include[0]
+        die("Profile %r does not specify a default launch.model; pass --tier or --model" % profile_name)
+
+    budget = getattr(args, "budget", None)
+    tee_only = bool(getattr(args, "tee", False))
+    min_ctx_raw = getattr(args, "min_context", None)
+
+    if not budget and not tee_only and not min_ctx_raw:
+        return "Qwen/Qwen3.8-27B"
+
+    try:
+        min_ctx = _parse_context_spec(min_ctx_raw)
+    except ValueError as exc:
+        die(str(exc))
+
+    effective_budget = budget or "cheap"
+    offline = bool(getattr(args, "offline", False))
+    catalog = load_catalog(cfg, offline=offline)
+    candidates = _filter_pro_exec_catalog(catalog, tee_only=tee_only, min_context=min_ctx)
+    if not candidates:
+        die(
+            "No NEAR AI chat models match filters (budget=%s, tee=%s, min_context=%s)"
+            % (effective_budget, tee_only, min_ctx_raw or "any")
+        )
+
+    # Prefer models that are priced and ready when available
+    priced = [m for m in candidates if _blended_price_key(m)[0] == 0]
+    pool = priced if priced else candidates
+
+    if effective_budget == "cheap":
+        pool.sort(key=lambda m: (_blended_price_key(m), -(m.get("context") or 0), m["id"]))
+        return pool[0]["id"]
+
+    if effective_budget == "balanced":
+        # Workhorse band: strong mid-tier / fast-reasoning models ($0.20-$2.20 in, $1.00-$10.50 out per Mtok)
+        band = [
+            m for m in pool
+            if (0.20 <= float(m.get("prompt_price") or 0) * 1_000_000 <= 2.20)
+            and (1.00 <= float(m.get("completion_price") or 0) * 1_000_000 <= 10.50)
+        ]
+        if band:
+            # Prefer non-abliterated general workhorses first, sorted by blended cost ascending
+            band.sort(key=lambda m: (
+                1 if "abliterated" in m["id"].lower() else 0,
+                _blended_price_key(m),
+                -(m.get("context") or 0),
+                m["id"],
+            ))
+            return band[0]["id"]
+        pool.sort(key=_blended_price_key)
+        return pool[len(pool) // 2]["id"]
+
+    if effective_budget == "frontier":
+        # Prefer high-capability flagship models; when unfiltered, honor profiles/frontier.json if present in pool
+        if not tee_only and min_ctx == 0:
+            try:
+                fprof = _load_profile("frontier")
+                fl_model = (fprof.get("tiers") or {}).get("flash") or (fprof.get("launch") or {}).get("model")
+                # Prefer openai/gpt-6.2-sol or frontier profile launch model if present
+                for pref in ("openai/gpt-6.2-sol", fl_model):
+                    if pref and any(m["id"] == pref for m in pool):
+                        return pref
+            except SystemExit:
+                pass
+        pool.sort(key=lambda m: (_price_desc(m, "completion_price"), _price_desc(m, "prompt_price"), m["id"]))
+        return pool[0]["id"]
+
+    die("Unknown --budget value: %r (expected cheap, balanced, or frontier)" % effective_budget)
+
+
 def cmd_pro_exec(args) -> int:
     cfg = load_config()
+    if getattr(args, "list_models", False):
+        return _list_pro_exec_models(args, cfg)
+
     key = resolve_api_key(cfg)
     if not key:
         die("NEAR_AI_KEY is not set. Run `./nearai_agy.py init` or export NEAR_AI_KEY=sk-...")
@@ -5685,7 +6091,7 @@ def cmd_pro_exec(args) -> int:
         gateway = _validate_gateway_url(cfg.get("gateway_url") or DEFAULT_GATEWAY).rstrip("/")
     except ValueError as exc:
         die(str(exc))
-    model = args.model or "Qwen/Qwen3.8-27B"
+    model = _resolve_pro_exec_model(args, cfg)
 
     prompt = getattr(args, "prompt", None)
     if getattr(args, "input_file", None):
@@ -6255,7 +6661,12 @@ def cmd_pro_recommend(args) -> int:
         "privacy": sum(query.count(k) for k in ["audit", "key", "secret", "private", "tee", "enclave", "hipaa", "gdpr", "crypto", "auth", "credential", "confidential"]),
         "security": sum(query.count(k) for k in ["exploit", "redteam", "red-team", "fuzz", "payload", "vulnerability", "bypass", "ctf", "injection", "malware", "abliterated", "uncensored"]),
         "refactor": sum(query.count(k) for k in ["refactor", "architecture", "ast", "clean", "rewrite", "async", "module", "class", "design", "diff", "claude"]),
-        "algo": sum(query.count(k) for k in ["math", "algorithm", "algo", "complexity", "proof", "dynamic programming", "optimize", "optimization", "perf", "performance", "fast", "speed", "cheap", "cost"]),
+        "algo": sum(query.count(k) for k in ["math", "algorithm", "algo", "complexity", "proof", "dynamic programming", "optimize", "optimization", "perf", "performance", "fast", "speed"]),
+        "compress": sum(query.count(k) for k in ["summarize", "summary", "compress", "log", "logs", "tldr", "digest", "condense"]),
+        "testgen": sum(query.count(k) for k in ["pytest", "unittest", "unit test", "testgen", "test suite", "edge case", "coverage"]),
+        "review": sum(query.count(k) for k in ["review", "pr ", "pull request", "regression", "second opinion", "code review"]),
+        "bulk": sum(query.count(k) for k in ["docstring", "commit message", "extract", "csv", "triage", "boilerplate", "bulk", "cheap", "cost"]),
+        "frontier": sum(query.count(k) for k in ["frontier", "escalat", "hardest", "opus", "astra", "flagship"]),
     }
 
     best_domain = max(scores, key=scores.get) if max(scores.values()) > 0 else "general"
@@ -6288,18 +6699,58 @@ def cmd_pro_recommend(args) -> int:
         "algo": {
             "title": "High-Speed Algorithmic Optimization & Proofs",
             "subagent": "nearai-deepseek",
-            "model": "deepseek/deepseek-v4.1-flash-1017",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
             "skill": "nearai-optimize",
-            "tee": "Standard Cloud",
-            "why": "Lowest latency and highest token generation throughput at pennies per 1M tokens.",
+            "tee": "Intel TDX / NVIDIA H200 GPU TEE",
+            "why": "Lowest latency and highest token generation throughput in a 1M-context hardware TEE.",
         },
-        "general": {
-            "title": "General-Purpose Task Offloading",
+        "compress": {
+            "title": "Context Shielding & Large Log/Doc Summarization",
             "subagent": "nearai-general",
+            "model": "z-ai/glm-5.3-flash",
+            "skill": "nearai-compress",
+            "tee": "Intel TDX / NVIDIA H200 GPU TEE",
+            "why": "1M-context ultra-cheap TEE model (~37x cheaper than frontier) keeps large files out of the primary context window.",
+        },
+        "testgen": {
+            "title": "Unit Test & Edge-Case Scaffolding",
+            "subagent": "nearai-deepseek",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "skill": "nearai-testgen",
+            "tee": "Intel TDX / NVIDIA H200 GPU TEE",
+            "why": "Fast, accurate test generation at ~10x lower cost than frontier models with local test verification.",
+        },
+        "review": {
+            "title": "Fast Diff & Pre-PR Code Review",
+            "subagent": "nearai-deepseek",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            "skill": "nearai-review",
+            "tee": "Intel TDX / NVIDIA H200 GPU TEE",
+            "why": "Independent second-opinion diff review in a 1M-context TEE at workhorse pricing.",
+        },
+        "bulk": {
+            "title": "Ultra-Cheap Bulk & Mechanical Tasks",
+            "subagent": "nearai-general",
+            "model": "openai/gpt-5-nano",
+            "skill": "nearai-bulk",
+            "tee": "Standard Cloud (add --tee for z-ai/glm-5.3-flash)",
+            "why": "Up to 60x cheaper than frontier models for docstrings, extraction, commit messages, and batch triage.",
+        },
+        "frontier": {
+            "title": "Heavyweight Frontier Reasoning & Escalation",
+            "subagent": "nearai-frontier",
             "model": "openai/gpt-6.2-sol",
             "skill": "nearai-delegation",
-            "tee": "Standard Cloud",
-            "why": "High-signal multi-purpose delegate for parallel background tasks.",
+            "tee": "Standard Cloud (add --tee for moonshotai/kimi-k3)",
+            "why": "Flagship reasoning tier reserved for hard architectural decisions and escalation.",
+        },
+        "general": {
+            "title": "Ultra-Cheap General Task Offloading",
+            "subagent": "nearai-general",
+            "model": "z-ai/glm-5.3-flash",
+            "skill": "nearai-delegation",
+            "tee": "Intel TDX / NVIDIA H200 GPU TEE",
+            "why": "Fast, 1M-context ultra-cheap TEE delegate for parallel background tasks.",
         },
     }
 
@@ -6617,7 +7068,15 @@ def main(argv=None) -> int:
     p_pro_list.set_defaults(func=cmd_pro_list)
 
     p_pro_exec = pro_sub.add_parser("exec", parents=[common], help="execute non-MCP subagent bridge request")
-    p_pro_exec.add_argument("--model", default="Qwen/Qwen3.8-27B", help="target model ID (default: Qwen/Qwen3.8-27B)")
+    p_pro_exec.add_argument("--model", default=None, help="exact target model ID (overrides --profile/--budget)")
+    p_pro_exec.add_argument("--profile", help="resolve model from profiles/<name>.json (e.g. lite, qwen, private, anthropic, frontier)")
+    p_pro_exec.add_argument("--tier", choices=["pro", "flash", "flash_lite"], help="select a tier from --profile (pro, flash, flash_lite)")
+    p_pro_exec.add_argument("--budget", choices=["cheap", "balanced", "frontier"], help="dynamically pick model by cost/capability tier from catalog")
+    p_pro_exec.add_argument("--tee", action="store_true", help="restrict dynamic selection or --list-models to hardware-attested TEE models")
+    p_pro_exec.add_argument("--min-context", dest="min_context", help="minimum context window for dynamic selection or --list-models (e.g. 256k, 500k, 1m)")
+    p_pro_exec.add_argument("--list-models", action="store_true", help="list available NEAR AI models with pricing/TEE status and exit")
+    p_pro_exec.add_argument("--sort", choices=["catalog", "cheap", "context", "expensive", "name", "price_completion", "price_prompt"], default="cheap", help="sort order for --list-models (default: cheap)")
+    p_pro_exec.add_argument("--search", help="substring filter on model ID for --list-models")
     p_pro_exec.add_argument("--prompt", help="prompt text")
     p_pro_exec.add_argument("--file", "-f", dest="input_file", help="read prompt or data from file")
     p_pro_exec.add_argument("--system", help="system instructions for subagent")

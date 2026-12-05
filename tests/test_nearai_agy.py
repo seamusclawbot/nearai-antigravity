@@ -1020,14 +1020,25 @@ class TestAgyProPlugin(unittest.TestCase):
             self.assertTrue((plugin_dir / "plugin.json").is_file())
             self.assertTrue((plugin_dir / "agents" / "nearai-private.md").is_file())
             self.assertTrue((plugin_dir / "agents" / "nearai-claude.md").is_file())
+            self.assertTrue((plugin_dir / "agents" / "nearai-frontier.md").is_file())
             self.assertTrue((plugin_dir / "rules" / "AGENTS.md").is_file())
-            self.assertTrue((plugin_dir / "skills" / "nearai-delegation" / "SKILL.md").is_file())
-            self.assertTrue((plugin_dir / "skills" / "nearai-audit" / "SKILL.md").is_file())
-            self.assertTrue((plugin_dir / "skills" / "nearai-redteam" / "SKILL.md").is_file())
-            self.assertTrue((plugin_dir / "skills" / "nearai-refactor" / "SKILL.md").is_file())
-            self.assertTrue((plugin_dir / "skills" / "nearai-optimize" / "SKILL.md").is_file())
+            for sk_name in (
+                "nearai-delegation",
+                "nearai-compress",
+                "nearai-testgen",
+                "nearai-review",
+                "nearai-bulk",
+                "nearai-audit",
+                "nearai-redteam",
+                "nearai-refactor",
+                "nearai-optimize",
+            ):
+                self.assertTrue((plugin_dir / "skills" / sk_name / "SKILL.md").is_file())
             self.assertTrue((plugin_dir / "bin" / "nearai-agent-runner").is_file())
             self.assertTrue((mock_launcher_dir / "nearai-agent-runner").is_file())
+            for wname in n.PRO_CONVENIENCE_WRAPPERS:
+                self.assertTrue((plugin_dir / "bin" / wname).is_file())
+                self.assertTrue((mock_launcher_dir / wname).is_file())
 
             # Check that settings.json was populated
             self.assertTrue(settings_path.is_file())
@@ -1056,6 +1067,8 @@ class TestAgyProPlugin(unittest.TestCase):
                 self.assertEqual(rc_uninst, 0)
                 self.assertFalse(plugin_dir.exists())
                 self.assertFalse((mock_launcher_dir / "nearai-agent-runner").exists())
+                for wname in n.PRO_CONVENIENCE_WRAPPERS:
+                    self.assertFalse((mock_launcher_dir / wname).exists())
 
     def test_pro_exec_mock_gateway(self):
         class MockBridgeGateway(http.server.BaseHTTPRequestHandler):
@@ -1271,6 +1284,137 @@ class TestAgyProBenchmarkAndRecommend(unittest.TestCase):
             self.assertEqual(parsed["subagent"], "nearai-deepseek")
             self.assertEqual(parsed["detected_domain"], "algo")
 
+        # Test new cost-saving & frontier domains
+        for query, expected_domain, expected_skill in (
+            ("summarize this huge build log", "compress", "nearai-compress"),
+            ("generate pytest unit tests and edge case coverage", "testgen", "nearai-testgen"),
+            ("code review this pull request for regressions", "review", "nearai-review"),
+            ("write docstrings and commit message in bulk", "bulk", "nearai-bulk"),
+            ("escalate hardest architecture problem to frontier flagship", "frontier", "nearai-delegation"),
+        ):
+            with mock.patch("builtins.print") as mock_print:
+                args = types.SimpleNamespace(query=query, as_json=True)
+                rc = n.cmd_pro_recommend(args)
+                self.assertEqual(rc, 0)
+                printed = "".join(str(call[0][0]) for call in mock_print.call_args_list if call[0])
+                parsed = json.loads(printed)
+                self.assertEqual(parsed["detected_domain"], expected_domain)
+                self.assertEqual(parsed["skill"], expected_skill)
+
+    def test_pro_exec_dynamic_model_resolution_and_list_models(self):
+        self.assertEqual(n._parse_context_spec("500k"), 500_000)
+        self.assertEqual(n._parse_context_spec("1M"), 1_000_000)
+        self.assertEqual(n._parse_context_spec("262144"), 262144)
+        with self.assertRaises(ValueError):
+            n._parse_context_spec("not-a-number")
+
+        mock_catalog = {
+            "models": [
+                {
+                    "id": "openai/gpt-5-nano",
+                    "context": 400_000,
+                    "is_chat": True,
+                    "has_tools": True,
+                    "attestable": False,
+                    "provider_type": "external",
+                    "prompt_price": "0.00000005",
+                    "completion_price": "0.0000004",
+                },
+                {
+                    "id": "z-ai/glm-5.3-flash",
+                    "context": 1_000_000,
+                    "is_chat": True,
+                    "has_tools": True,
+                    "attestable": True,
+                    "provider_type": "vllm",
+                    "prompt_price": "0.00000008",
+                    "completion_price": "0.0000005",
+                },
+                {
+                    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                    "context": 1_000_000,
+                    "is_chat": True,
+                    "has_tools": True,
+                    "attestable": True,
+                    "provider_type": "vllm",
+                    "prompt_price": "0.0000003",
+                    "completion_price": "0.0000012",
+                },
+                {
+                    "id": "openai/gpt-6.2-sol",
+                    "context": 1_100_000,
+                    "is_chat": True,
+                    "has_tools": False,
+                    "attestable": False,
+                    "provider_type": "external",
+                    "prompt_price": "0.000002",
+                    "completion_price": "0.00001",
+                },
+                {
+                    "id": "moonshotai/kimi-k3",
+                    "context": 1_000_000,
+                    "is_chat": True,
+                    "has_tools": True,
+                    "attestable": True,
+                    "provider_type": "chutes",
+                    "prompt_price": "0.0000033",
+                    "completion_price": "0.0000165",
+                },
+            ]
+        }
+
+        with mock.patch.object(n, "load_catalog", return_value=mock_catalog):
+            # 1. Explicit --model wins
+            self.assertEqual(
+                n._resolve_pro_exec_model(types.SimpleNamespace(model="custom/m", budget="cheap"), {}),
+                "custom/m",
+            )
+            # 2. Default fallback when no flags passed
+            self.assertEqual(
+                n._resolve_pro_exec_model(types.SimpleNamespace(model=None), {}),
+                "Qwen/Qwen3.8-27B",
+            )
+            # 3. --profile + --tier
+            self.assertEqual(
+                n._resolve_pro_exec_model(types.SimpleNamespace(model=None, profile="lite", tier="flash"), {}),
+                "openai/gpt-5-nano",
+            )
+            # 4. --budget cheap picks gpt-5-nano
+            self.assertEqual(
+                n._resolve_pro_exec_model(types.SimpleNamespace(model=None, budget="cheap", tee=False, min_context=None, offline=True), {}),
+                "openai/gpt-5-nano",
+            )
+            # 5. --budget cheap --tee picks z-ai/glm-5.3-flash
+            self.assertEqual(
+                n._resolve_pro_exec_model(types.SimpleNamespace(model=None, budget="cheap", tee=True, min_context="500k", offline=True), {}),
+                "z-ai/glm-5.3-flash",
+            )
+            # 6. --budget balanced --tee picks deepseek-ai/DeepSeek-V4.1-Flash-1017
+            self.assertEqual(
+                n._resolve_pro_exec_model(types.SimpleNamespace(model=None, budget="balanced", tee=True, min_context=None, offline=True), {}),
+                "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            )
+            # 7. --budget frontier --tee picks moonshotai/kimi-k3
+            self.assertEqual(
+                n._resolve_pro_exec_model(types.SimpleNamespace(model=None, budget="frontier", tee=True, min_context=None, offline=True), {}),
+                "moonshotai/kimi-k3",
+            )
+            # 8. --list-models --tee --json works without API key
+            with mock.patch.object(n, "load_config", return_value={}), \
+                 mock.patch("builtins.print") as mock_print:
+                rc = n.cmd_pro_exec(types.SimpleNamespace(
+                    list_models=True, tee=True, min_context="500k", search=None,
+                    sort="cheap", offline=True, json_out=True,
+                ))
+                self.assertEqual(rc, 0)
+                printed = "".join(str(call[0][0]) for call in mock_print.call_args_list if call[0])
+                items = json.loads(printed)
+                self.assertEqual([i["id"] for i in items], [
+                    "z-ai/glm-5.3-flash",
+                    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                    "moonshotai/kimi-k3",
+                ])
+
     def test_pro_benchmark_mock_gateway(self):
         class MockBenchmarkGateway(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args, **kwargs):
@@ -1466,7 +1610,7 @@ class TestIdeAndDesktopTargets(unittest.TestCase):
 class TestRemediationR1ToR5(unittest.TestCase):
     def test_r1_die_defined_and_deepseek_route_updated(self):
         import io
-        self.assertEqual(n.DEFAULT_SUBAGENTS["nearai-deepseek"]["model"], "deepseek/deepseek-v4.1-flash-1017")
+        self.assertEqual(n.DEFAULT_SUBAGENTS["nearai-deepseek"]["model"], "deepseek-ai/DeepSeek-V4.1-Flash-1017")
         fake_tok = "sk-" + "dummy" * 4
         stderr_buf = io.StringIO()
         with mock.patch.object(sys, "stderr", stderr_buf):

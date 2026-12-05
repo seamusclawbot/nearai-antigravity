@@ -4,6 +4,17 @@ All notable changes to `nearai-antigravity` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-05
+
+### Added
+- **Dynamic Model-Skill Routing (`pro exec` / `nearai-agent-runner`):** Added `--profile <name> [--tier pro|flash|flash_lite]`, `--budget cheap|balanced|frontier`, `--tee`, `--min-context <N>`, and `--list-models [--sort ...] [--search ...] [--json]` so any skill or agent can dynamically pair with any model in NEAR AI's live catalog without hardcoded lock-in.
+- **4 Cost-Saving Direct-CLI Skills:** Added `nearai-compress` (context shielding / large log & diff summarization), `nearai-testgen` (unit test & edge-case scaffolding), `nearai-review` (fast diff / pre-PR code review), and `nearai-bulk` (docstrings, structured extraction, commit/PR drafts, batch triage).
+- **Explicit `nearai-frontier` Subagent:** Added a dedicated heavyweight reasoning / second-opinion subagent (`openai/gpt-6.2-sol` / `--budget frontier`).
+- **Zero-Flag Human Convenience Wrappers (`bin/`):** `pro setup` now generates (and `pro uninstall` cleans up) `nearai-run-cheap`, `nearai-run-tee`, `nearai-run-workhorse`, `nearai-run-frontier`, and `nearai-models`.
+
+### Changed
+- **Re-tiered `nearai-general` & Upgraded `nearai-deepseek` to TEE:** Pointed `nearai-general` at ultra-cheap 1M-context TEE `z-ai/glm-5.3-flash` (`--budget cheap`), upgraded `nearai-deepseek` to hardware-attested TEE `deepseek-ai/DeepSeek-V4.1-Flash-1017` (same price as non-TEE), updated `pro recommend` with `compress`/`testgen`/`review`/`bulk`/`frontier` domains, and added the Cost-Preservation Rule to `AGENTS.md` to avoid double-hop frontier wrapper overhead.
+
 ## [1.1.1] - 2026-12-05
 
 ### Fixed
